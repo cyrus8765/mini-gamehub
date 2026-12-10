@@ -104,6 +104,7 @@
         <span id="repoAuthor">作者：匿名</span>
         <span id="repoPlays">▶ 0 次游玩</span>
         <span id="repoSize"></span>
+        <span id="repoStorage" style="display:none"></span>
       </div>
 
       <div class="version-bar">
@@ -1122,6 +1123,13 @@
           authorEl.appendChild(a);
         } else {
           authorEl.textContent = '作者：' + (authorName || '匿名');
+        }
+        if (game.storage === 's3') {
+          const st = document.getElementById('repoStorage');
+          st.style.display = 'inline-flex';
+          st.className = 'storage-badge';
+          st.textContent = '☁ 云端存储 · CDN 加速';
+          st.title = '文件存放在 S3 兼容对象存储，预览走 302 跳转 / CDN';
         }
         document.getElementById('repoPlays').textContent = '▶ ' + game.plays + ' 次游玩';
         document.getElementById('repoSize').textContent =

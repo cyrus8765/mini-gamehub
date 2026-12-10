@@ -1056,3 +1056,16 @@ button.primary:disabled { opacity: .6; cursor: not-allowed; }
 @media (max-width: 767px) {
   .ai-cta { font-size: 12px; padding: 6px 12px; }
 }
+
+/* 云端存储徽标 */
+.storage-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #1a7f37;
+  background: #eaf7ee;
+  border: 1px solid #c6ecd2;
+  border-radius: 999px;
+  padding: 2px 8px;
+}
