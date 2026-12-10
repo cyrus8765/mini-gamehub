@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>登录 / 注册 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+  <style>
+    .auth-card { max-width: 420px; margin: 20px auto 0; }
+    .tabs { display: flex; gap: 8px; margin-bottom: 18px; }
+    .tab {
+      flex: 1;
+      padding: 9px 0;
+      text-align: center;
+      font-size: 14px;
+      border-radius: 8px;
+      border: 1px solid #e5e6eb;
+      background: #fff;
+      color: #4e5969;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .tab.active { background: #3370ff; border-color: #3370ff; color: #fff; }
+    .pane { display: none; }
+    .pane.active { display: block; }
+    .pane .field { margin-bottom: 14px; }
+    .switch-tip { font-size: 12px; color: #9aa1ab; margin-top: 12px; }
+    .switch-tip a { color: #3370ff; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap">
+    <div class="card auth-card">
+      <div class="tabs">
+        <button class="tab active" type="button" id="tabLogin">登录</button>
+        <button class="tab" type="button" id="tabRegister">注册</button>
+      </div>
+
+      <!-- 登录 -->
+      <form class="pane active" id="loginForm">
+        <div class="field">
+          <label for="loginName">用户名</label>
+          <input type="text" id="loginName" autocomplete="username" placeholder="你的用户名" />
+        </div>
+        <div class="field">
+          <label for="loginPass">密码</label>
+          <input type="password" id="loginPass" autocomplete="current-password" placeholder="你的密码" />
+        </div>
+        <div class="actions">
+          <button class="primary" type="submit" id="loginBtn">登录</button>
+          <div class="msg" id="loginMsg"></div>
+        </div>
+        <div class="switch-tip">还没有账号？<a href="#" id="toRegister">去注册</a></div>
+      </form>
+
+      <!-- 注册 -->
+      <form class="pane" id="registerForm">
+        <div class="field">
+          <label for="regName">用户名</label>
+          <input type="text" id="regName" autocomplete="username" placeholder="2-20 位，中英文/数字/下划线" />
+        </div>
+        <div class="field">
+          <label for="regPass">密码</label>
+          <input type="password" id="regPass" autocomplete="new-password" placeholder="至少 6 位" />
+        </div>
+        <div class="actions">
+          <button class="primary" type="submit" id="registerBtn">注册并登录</button>
+          <div class="msg" id="registerMsg"></div>
+        </div>
+        <div class="switch-tip">已有账号？<a href="#" id="toLogin">去登录</a></div>
+      </form>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    const navEl = document.getElementById('nav');
+    const tabLogin = document.getElementById('tabLogin');
+    const tabRegister = document.getElementById('tabRegister');
+    const loginForm = document.getElementById('loginForm');
+    const registerForm = document.getElementById('registerForm');
+    const loginMsg = document.getElementById('loginMsg');
+    const registerMsg = document.getElementById('registerMsg');
+    const loginBtn = document.getElementById('loginBtn');
+    const registerBtn = document.getElementById('registerBtn');
+
+    // 登录/注册成功后回到来源页
+    const params = new URLSearchParams(location.search);
+    const nextUrl = params.get('next') || '/';
+
+    function setMsg(el, text, type) {
+      el.textContent = text || '';
+      el.className = 'msg' + (type ? ' ' + type : '');
+    }
+
+    function switchTab(which) {
+      const isLogin = which === 'login';
+      tabLogin.classList.toggle('active', isLogin);
+      tabRegister.classList.toggle('active', !isLogin);
+      loginForm.classList.toggle('active', isLogin);
+      registerForm.classList.toggle('active', !isLogin);
+    }
+
+    tabLogin.addEventListener('click', function () { switchTab('login'); });
+    tabRegister.addEventListener('click', function () { switchTab('register'); });
+    document.getElementById('toRegister').addEventListener('click', function (e) {
+      e.preventDefault();
+      switchTab('register');
+    });
+    document.getElementById('toLogin').addEventListener('click', function (e) {
+      e.preventDefault();
+      switchTab('login');
+    });
+
+    async function postAuth(url, payload, btn, msgEl, okText) {
+      btn.disabled = true;
+      setMsg(msgEl, '处理中…');
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '操作失败');
+        setToken(data.token);
+        setMsg(msgEl, okText + '，正在跳转…', 'ok');
+        location.href = nextUrl;
+      } catch (e) {
+        setMsg(msgEl, e.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    loginForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      const username = document.getElementById('loginName').value.trim();
+      const password = document.getElementById('loginPass').value;
+      if (!username || !password) {
+        setMsg(loginMsg, '请填写用户名和密码', 'err');
+        return;
+      }
+      postAuth('/api/auth/login', { username, password }, loginBtn, loginMsg, '登录成功');
+    });
+
+    registerForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      const username = document.getElementById('regName').value.trim();
+      const password = document.getElementById('regPass').value;
+      if (!username || !password) {
+        setMsg(registerMsg, '请填写用户名和密码', 'err');
+        return;
+      }
+      postAuth('/api/auth/register', { username, password }, registerBtn, registerMsg, '注册成功');
+    });
+
+    (async function init() {
+      const me = await loadMe();
+      renderNav(navEl, me);
+      if (me) {
+        // 已登录就不必停在这一页
+        setMsg(loginMsg, '你已登录：' + me.username, 'ok');
+      }
+    })();
+  </script>
+</body>
+</html>
