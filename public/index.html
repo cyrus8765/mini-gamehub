@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Mini GameHub · HTML5 小游戏发布平台</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f5f6f8;
+      color: #1f2329;
+      line-height: 1.6;
+    }
+    .wrap { max-width: 780px; margin: 0 auto; }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    .sub { color: #7a828c; font-size: 13px; margin-bottom: 24px; }
+    .card {
+      background: #fff;
+      border: 1px solid #e5e6eb;
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 20px;
+    }
+    .card h2 { font-size: 16px; margin: 0 0 16px; }
+    .field { margin-bottom: 14px; }
+    .field label { display: block; font-size: 13px; color: #4e5969; margin-bottom: 6px; }
+    .field input[type="text"] {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid #d9dce1;
+      border-radius: 6px;
+      font-size: 14px;
+      outline: none;
+    }
+    .field input[type="text"]:focus { border-color: #3370ff; }
+    .field input[type="file"] { font-size: 13px; }
+    button {
+      padding: 9px 18px;
+      border: none;
+      border-radius: 6px;
+      font-size: 14px;
+      cursor: pointer;
+      background: #3370ff;
+      color: #fff;
+    }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .msg { font-size: 13px; margin-top: 12px; min-height: 20px; }
+    .msg.ok { color: #14a44d; }
+    .msg.err { color: #d93026; }
+    .game-list { list-style: none; margin: 0; padding: 0; }
+    .game-list li {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid #eff0f2;
+    }
+    .game-list li:last-child { border-bottom: none; }
+    .game-name { flex: 1; font-size: 14px; font-weight: 500; word-break: break-all; }
+    .game-meta { font-size: 12px; color: #9aa1ab; margin-left: 8px; font-weight: 400; }
+    .play {
+      font-size: 13px;
+      color: #3370ff;
+      text-decoration: none;
+      padding: 5px 12px;
+      border: 1px solid #c6d6ff;
+      border-radius: 6px;
+      white-space: nowrap;
+    }
+    .play:hover { background: #f0f4ff; }
+    .del {
+      font-size: 13px;
+      background: #fff;
+      color: #d93026;
+      border: 1px solid #ffd2ce;
+      padding: 5px 12px;
+    }
+    .del:hover { background: #fff5f4; }
+    .empty { color: #9aa1ab; font-size: 13px; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Mini GameHub</h1>
+    <div class="sub">上传 HTML5 小游戏，在线试玩，一键删除</div>
+
+    <!-- 上传表单 -->
+    <div class="card">
+      <h2>上传游戏</h2>
+      <form id="uploadForm">
+        <div class="field">
+          <label for="gameName">游戏名</label>
+          <input type="text" id="gameName" name="name" placeholder="例如：贪吃蛇" maxlength="40" />
+        </div>
+        <div class="field">
+          <label for="gameFile">游戏文件（.html）</label>
+          <input type="file" id="gameFile" name="game" accept=".html,text/html" required />
+        </div>
+        <button type="submit" id="submitBtn">上传</button>
+        <div class="msg" id="uploadMsg"></div>
+      </form>
+    </div>
+
+    <!-- 游戏列表 -->
+    <div class="card">
+      <h2>游戏列表（<span id="count">0</span>）</h2>
+      <ul class="game-list" id="gameList"></ul>
+      <div class="empty" id="emptyTip" style="display:none">还没有游戏，先上传一个吧</div>
+    </div>
+  </div>
+
+  <script>
+    const listEl = document.getElementById('gameList');
+    const countEl = document.getElementById('count');
+    const emptyEl = document.getElementById('emptyTip');
+    const msgEl = document.getElementById('uploadMsg');
+    const formEl = document.getElementById('uploadForm');
+    const submitBtn = document.getElementById('submitBtn');
+
+    function setMsg(text, type) {
+      msgEl.textContent = text || '';
+      msgEl.className = 'msg' + (type ? ' ' + type : '');
+    }
+
+    function formatSize(bytes) {
+      if (!bytes && bytes !== 0) return '';
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+    }
+
+    // 渲染列表
+    function render(games) {
+      listEl.innerHTML = '';
+      countEl.textContent = games.length;
+      emptyEl.style.display = games.length ? 'none' : 'block';
+
+      games.forEach(function (game) {
+        const li = document.createElement('li');
+
+        const nameSpan = document.createElement('span');
+        nameSpan.className = 'game-name';
+        nameSpan.textContent = game.name;
+
+        const metaSpan = document.createElement('span');
+        metaSpan.className = 'game-meta';
+        metaSpan.textContent = formatSize(game.size);
+        nameSpan.appendChild(metaSpan);
+
+        const playLink = document.createElement('a');
+        playLink.className = 'play';
+        playLink.href = '/play/' + encodeURIComponent(game.id);
+        playLink.target = '_blank';
+        playLink.rel = 'noopener';
+        playLink.textContent = '在线玩';
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'del';
+        delBtn.type = 'button';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', function () {
+          deleteGame(game);
+        });
+
+        li.appendChild(nameSpan);
+        li.appendChild(playLink);
+        li.appendChild(delBtn);
+        listEl.appendChild(li);
+      });
+    }
+
+    // 拉取列表
+    async function loadGames() {
+      try {
+        const res = await fetch('/api/games');
+        const data = await res.json();
+        render(data.games || []);
+      } catch (e) {
+        setMsg('列表加载失败：' + e.message, 'err');
+      }
+    }
+
+    // 删除游戏
+    async function deleteGame(game) {
+      if (!confirm('确定删除《' + game.name + '》吗？文件会一起删掉。')) return;
+      try {
+        const res = await fetch('/api/games/' + encodeURIComponent(game.id), { method: 'DELETE' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '删除失败');
+        setMsg('已删除《' + game.name + '》', 'ok');
+        loadGames();
+      } catch (e) {
+        setMsg('删除失败：' + e.message, 'err');
+      }
+    }
+
+    // 上传
+    formEl.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      const name = document.getElementById('gameName').value.trim();
+      const fileInput = document.getElementById('gameFile');
+      const file = fileInput.files[0];
+
+      if (!file) {
+        setMsg('请选择一个 .html 游戏文件', 'err');
+        return;
+      }
+
+      const formData = new FormData();
+      formData.append('name', name);
+      formData.append('game', file);
+
+      submitBtn.disabled = true;
+      setMsg('上传中…');
+
+      try {
+        const res = await fetch('/api/upload', { method: 'POST', body: formData });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '上传失败');
+        setMsg('上传成功：《' + data.game.name + '》', 'ok');
+        formEl.reset();
+        loadGames();
+      } catch (e) {
+        setMsg('上传失败：' + e.message, 'err');
+      } finally {
+        submitBtn.disabled = false;
+      }
+    });
+
+    loadGames();
+  </script>
+</body>
+</html>
