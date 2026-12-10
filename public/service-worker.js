@@ -7,7 +7,7 @@
  */
 
 // 每次发版请同步这个版本号（改了才会重建缓存，否则老用户会一直吃旧 CSS/JS）
-const VERSION = 'v2.8.0';
+const VERSION = 'v2.9.0';
 const SHELL_CACHE = 'gamehub-shell-' + VERSION;
 const RUNTIME_CACHE = 'gamehub-runtime-' + VERSION;
 
@@ -32,7 +32,7 @@ const SHELL_ASSETS = [
 ];
 
 // 这些路径永远不缓存
-const BYPASS_PREFIXES = ['/api/', '/play/', '/vendor/', '/g/', '/u/'];
+const BYPASS_PREFIXES = ['/api/', '/play/', '/vendor/', '/g/', '/u/', '/socket.io/', '/sdk/'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

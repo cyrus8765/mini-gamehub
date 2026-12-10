@@ -81,6 +81,52 @@
       font-size: 11px;
     }
 
+    /* ---------- 联机大厅 + 排行榜 ---------- */
+    .lobby-grid {
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 16px;
+      margin-top: 18px;
+    }
+    .lobby-card { display: flex; flex-direction: column; min-height: 0; }
+    .lobby-head {
+      display: flex; align-items: center; gap: 8px;
+      padding: 10px 14px; border-bottom: 1px solid #f0f1f3; background: #fafbfc;
+      border-radius: 12px 12px 0 0; font-size: 13px; font-weight: 600; color: #1f2329;
+    }
+    .online-dot { width: 7px; height: 7px; border-radius: 50%; background: #34c759; }
+    .online-dot.off { background: #c9cdd4; }
+    .online-count { font-size: 12px; font-weight: 500; color: #3370ff; background: #eaf1ff; border-radius: 999px; padding: 1px 8px; }
+    .lobby-head .spacer { flex: 1; }
+    .lobby-players { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 14px 0; }
+    .lobby-players .chip { font-size: 11px; color: #4b5563; background: #f2f3f5; border-radius: 999px; padding: 2px 8px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .lobby-chat { flex: 1; min-height: 168px; max-height: 260px; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .lobby-chat .empty-chat { margin: auto; text-align: center; font-size: 12px; color: #9aa1ab; line-height: 1.8; }
+    .lobby-msg { font-size: 12.5px; line-height: 1.6; color: #1f2329; word-break: break-word; }
+    .lobby-msg b { color: #3370ff; font-weight: 600; }
+    .lobby-msg .t { color: #b0b5bd; font-size: 10px; margin-left: 6px; }
+    .lobby-form { display: flex; gap: 8px; padding: 10px 14px 12px; border-top: 1px solid #f2f3f5; }
+    .lobby-form input {
+      flex: 1; min-width: 0; border: 1px solid #e5e6eb; border-radius: 8px;
+      padding: 8px 10px; font: inherit; font-size: 12.5px; outline: none;
+    }
+    .lobby-form input:focus { border-color: #3370ff; }
+    .lobby-form button { border: 0; border-radius: 8px; background: #3370ff; color: #fff; font: inherit; font-size: 12.5px; padding: 8px 14px; cursor: pointer; }
+    .lobby-form button:disabled { background: #b9cdfd; cursor: not-allowed; }
+    .lobby-tip { padding: 0 14px 10px; font-size: 11px; color: #d4380d; }
+    .rank-list { list-style: none; margin: 0; padding: 8px 0; }
+    .rank-item { display: flex; align-items: center; gap: 10px; padding: 6px 14px; font-size: 12.5px; }
+    .rank-item .rk { width: 26px; color: #9aa1ab; font-variant-numeric: tabular-nums; }
+    .rank-item .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #1f2329; }
+    .rank-item .sc { font-weight: 600; font-variant-numeric: tabular-nums; color: #1f2329; }
+    .rank-item.me { background: #f0f6ff; }
+    .rank-item .crown { font-size: 12px; }
+    .rank-empty { padding: 18px 14px; font-size: 12px; color: #9aa1ab; text-align: center; line-height: 1.8; }
+    .rank-foot { padding: 8px 14px 12px; font-size: 11px; color: #9aa1ab; border-top: 1px solid #f2f3f5; }
+    .rank-foot code { background: #f2f3f5; border-radius: 4px; padding: 1px 4px; font-size: 10.5px; }
+    @media (max-width: 900px) {
+      .lobby-grid { grid-template-columns: 1fr; }
+    }
     @media (max-width: 767px) {
       .play-frame { height: 52vh; min-height: 300px; }
       .play-head { flex-wrap: wrap; }
@@ -150,6 +196,41 @@
       ></iframe>
       <div class="play-note" id="playNote">
         游戏运行在 <code>sandbox</code> iframe 中，脚本无法操作主站页面；配置独立播放域名后可做到物理隔离。
+      </div>
+    </div>
+
+    <!-- 联机大厅 + 云排行榜 -->
+    <div class="lobby-grid" id="lobbyGrid" style="display:none">
+      <div class="panel lobby-card">
+        <div class="lobby-head">
+          <span class="online-dot off" id="lobbyDot"></span>
+          <span>联机大厅</span>
+          <span class="online-count" id="lobbyCount">0 人在线</span>
+          <span class="spacer"></span>
+          <span style="font-size:11px;font-weight:400;color:#9aa1ab" id="lobbyHint">实时聊天</span>
+        </div>
+        <div class="lobby-players" id="lobbyPlayers"></div>
+        <div class="lobby-chat" id="lobbyChat">
+          <div class="empty-chat" id="lobbyEmpty">还没有人说话，发一条打个招呼吧</div>
+        </div>
+        <div class="lobby-tip" id="lobbyTip" style="display:none"></div>
+        <form class="lobby-form" id="lobbyForm">
+          <input id="lobbyInput" maxlength="300" placeholder="说点什么…（最多 300 字）" autocomplete="off" />
+          <button type="submit" id="lobbySend">发送</button>
+        </form>
+      </div>
+
+      <div class="panel lobby-card">
+        <div class="lobby-head">
+          <span>🏆 云排行榜</span>
+          <span class="spacer"></span>
+          <span style="font-size:11px;font-weight:400;color:#9aa1ab">TOP 10</span>
+        </div>
+        <ol class="rank-list" id="rankList"></ol>
+        <div class="rank-empty" id="rankEmpty" style="display:none">还没有人上榜<br>游戏里调用 <code>GameHub.submitScore()</code> 就会出现在这里</div>
+        <div class="rank-foot">
+          游戏内接入：<code>&lt;script src="/sdk/gamehub-sdk.js"&gt;</code>
+        </div>
       </div>
     </div>
 
@@ -258,6 +339,7 @@
 
   <div class="toast" id="toast"></div>
 
+  <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
   <script>
     // 地址形如 /g/<id>?v=2
@@ -1162,6 +1244,7 @@
         renderStar();
         setupComments();
         if (canEdit) setupWebhooks();
+        initLobby(game);
 
         // URL 里带的版本号，非法就回落到当前版本
         let initial = activeVersion;
@@ -1346,6 +1429,182 @@
         } catch (e) {
           whMsg.textContent = '保存失败：' + e.message;
         }
+      });
+    }
+
+    // ---------- 联机大厅 + 云排行榜 ----------
+    var lobby = { socket: null, gameId: '', messages: [], connected: false };
+    var lobbyGridEl = document.getElementById('lobbyGrid');
+    var lobbyDotEl = document.getElementById('lobbyDot');
+    var lobbyCountEl = document.getElementById('lobbyCount');
+    var lobbyPlayersEl = document.getElementById('lobbyPlayers');
+    var lobbyChatEl = document.getElementById('lobbyChat');
+    var lobbyEmptyEl = document.getElementById('lobbyEmpty');
+    var lobbyTipEl = document.getElementById('lobbyTip');
+    var lobbyHint = document.getElementById('lobbyHint');
+    var lobbyFormEl = document.getElementById('lobbyForm');
+    var lobbyInputEl = document.getElementById('lobbyInput');
+    var lobbySendEl = document.getElementById('lobbySend');
+    var rankListEl = document.getElementById('rankList');
+    var rankEmptyEl = document.getElementById('rankEmpty');
+
+    function lobbyShowTip(text) {
+      lobbyTipEl.textContent = text;
+      lobbyTipEl.style.display = 'block';
+      clearTimeout(lobbyShowTip._t);
+      lobbyShowTip._t = setTimeout(function () { lobbyTipEl.style.display = 'none'; }, 2600);
+    }
+
+    function renderLobbyPlayers(list) {
+      lobbyPlayersEl.innerHTML = (list || []).map(function (name) {
+        return '<span class="chip">' + escapeHtmlLobby(name) + '</span>';
+      }).join('');
+    }
+
+    function renderLobbyMessages() {
+      if (!lobby.messages.length) {
+        lobbyChatEl.innerHTML = '<div class="empty-chat" id="lobbyEmpty">还没有人说话，发一条打个招呼吧</div>';
+        return;
+      }
+      lobbyChatEl.innerHTML = lobby.messages.slice(-80).map(function (m) {
+        var t = String(m.at || '').slice(11, 16);
+        return '<div class="lobby-msg"><b>' + escapeHtmlLobby(m.username) + '</b>' +
+          escapeHtmlLobby(m.text) + (t ? '<span class="t">' + t + '</span>' : '') + '</div>';
+      }).join('');
+      lobbyChatEl.scrollTop = lobbyChatEl.scrollHeight;
+    }
+
+    function escapeHtmlLobby(str) {
+      return String(str).replace(/[&<>"']/g, function (c) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+      });
+    }
+
+    function setLobbyOnline(count, players) {
+      lobbyCountEl.textContent = (count || 0) + ' 人在线';
+      lobbyDotEl.className = 'online-dot' + (count ? '' : ' off');
+      renderLobbyPlayers(players);
+    }
+
+    function renderRank(top, meRow) {
+      if (!top || !top.length) {
+        rankListEl.innerHTML = '';
+        rankEmptyEl.style.display = 'block';
+        return;
+      }
+      rankEmptyEl.style.display = 'none';
+      var crowns = ['🥇', '🥈', '🥉'];
+      rankListEl.innerHTML = top.map(function (row) {
+        var mine = me && meRow && meRow.username === row.username;
+        var medal = row.rank <= 3 ? '<span class="crown">' + crowns[row.rank - 1] + '</span>' : '';
+        return '<li class="rank-item' + (mine ? ' me' : '') + '">' +
+          '<span class="rk">' + medal + '#' + row.rank + '</span>' +
+          '<a class="nm" href="' + userUrl(row.username) + '" title="' + escapeHtmlLobby(row.username) + '">' +
+          (mine ? '我 · ' : '') + escapeHtmlLobby(row.username) + '</a>' +
+          '<span class="sc">' + Number(row.score).toLocaleString() + '</span>' +
+          '</li>';
+      }).join('');
+    }
+
+    function loadLeaderboard() {
+      return fetch('/api/sdk/leaderboard/' + encodeURIComponent(lobby.gameId) + '?limit=10', {
+        headers: getToken() ? { Authorization: 'Bearer ' + getToken() } : {}
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.ok) renderRank(data.top, data.me);
+        })
+        .catch(function () { /* 忽略：排行榜不是关键路径 */ });
+    }
+
+    function initLobby(game) {
+      lobby.gameId = game.id;
+      lobbyGridEl.style.display = 'grid';
+
+      // 在线人数：未登录也能查
+      fetch('/api/games/' + encodeURIComponent(game.id) + '/online')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          if (data && data.ok) setLobbyOnline(data.count, data.players);
+        })
+        .catch(function () {});
+
+      loadLeaderboard();
+
+      if (!getToken()) {
+        lobbySendEl.disabled = true;
+        lobbyInputEl.disabled = true;
+        lobbyInputEl.placeholder = '登录后可以实时聊天';
+        lobbyChatEl.innerHTML =
+          '<div class="empty-chat">登录后可以和正在玩的玩家实时聊天<br>' +
+          '<a href="/auth?next=" style="color:#3370ff">去登录 / 注册 ›</a></div>';
+        return;
+      }
+      connectLobby(game.id);
+    }
+
+    function connectLobby(gameId) {
+      if (typeof io !== 'function') {
+        // socket.io 客户端没加载成功：降级成「只显示人数」
+        lobbyHint.textContent = '实时连接不可用';
+        return;
+      }
+      var socket = io({
+        path: '/socket.io',
+        auth: { token: getToken() },
+        transports: ['websocket', 'polling'],
+        reconnectionAttempts: 5
+      });
+      lobby.socket = socket;
+
+      socket.on('connect', function () {
+        lobby.connected = true;
+        lobbyHint.textContent = '已连接';
+        socket.emit('lobby:join', { gameId: gameId }, function (ack) {
+          if (ack && ack.ok) setLobbyOnline(ack.count, ack.players);
+          else lobbyShowTip((ack && ack.error) || '加入房间失败');
+        });
+      });
+
+      socket.on('lobby:state', function (p) { setLobbyOnline(p.count, p.players); });
+      socket.on('lobby:player-join', function (p) {
+        setLobbyOnline(p.count, p.players);
+        if (p.username) lobbyShowTip(p.username + ' 加入了房间');
+      });
+      socket.on('lobby:player-leave', function (p) { setLobbyOnline(p.count, p.players); });
+
+      socket.on('chat:message', function (msg) {
+        lobby.messages.push(msg);
+        if (lobby.messages.length > 200) lobby.messages.shift();
+        renderLobbyMessages();
+      });
+
+      socket.on('leaderboard:update', function (payload) {
+        if (payload && payload.top) renderRank(payload.top, null);
+        loadLeaderboard(); // 补上自己的名次高亮
+      });
+
+      socket.on('connect_error', function (err) {
+        lobby.connected = false;
+        lobbyHint.textContent = '连接失败';
+        lobbyShowTip('实时连接失败：' + (err && err.message ? err.message : '未知错误'));
+      });
+
+      socket.on('disconnect', function () {
+        lobby.connected = false;
+        lobbyHint.textContent = '已断开';
+      });
+
+      lobbyFormEl.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var text = lobbyInputEl.value.trim();
+        if (!text || !socket.connected) return;
+        lobbySendEl.disabled = true;
+        socket.emit('chat:send', { text: text }, function (ack) {
+          lobbySendEl.disabled = false;
+          if (!ack || !ack.ok) lobbyShowTip((ack && ack.error) || '发送失败');
+          else lobbyInputEl.value = '';
+        });
       });
     }
 
