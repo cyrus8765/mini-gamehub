@@ -6,6 +6,8 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const objectStorage = require('./storage');
+const http = require('http');
+const { Server: SocketServer } = require('socket.io');
 const fs = require('fs');
 const path = require('path');
 
@@ -307,6 +309,21 @@ CREATE TABLE IF NOT EXISTS ai_generations (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_user_time ON ai_generations(userId, createdAt);
+
+-- 云排行榜：每个玩家在每个游戏里只保留自己的最高分（(gameId,userId) 唯一）
+CREATE TABLE IF NOT EXISTS scores (
+  id        TEXT PRIMARY KEY,
+  gameId    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  userId    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  username  TEXT NOT NULL DEFAULT '',
+  score     INTEGER NOT NULL DEFAULT 0,
+  meta      TEXT NOT NULL DEFAULT '',
+  createdAt TEXT NOT NULL,
+  updatedAt TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_scores_user_game ON scores(gameId, userId);
+CREATE INDEX IF NOT EXISTS idx_scores_board ON scores(gameId, score DESC, updatedAt ASC);
 `);
 
 // ---------- 增量迁移：对象存储相关字段 ----------
@@ -3549,6 +3566,49 @@ app.get('/g/:id/blob/*', (req, res) => {
   res.sendFile(path.join(ROOT, 'public', 'code.html'));
 });
 
+// ---------- 注入联机大厅：让任何上传的游戏都能用实时聊天 / 在线人数 ----------
+// 只在「入口 HTML」注入，CSS/JS/图片原样直出；S3 模式是 302 到 CDN，注入不了（见 README）
+const PLAY_LOBBY = String(process.env.PLAY_LOBBY || '1') !== '0';
+const MAX_INJECT_BYTES = 4 * 1024 * 1024;
+
+function lobbyBootstrap(project, version) {
+  const cfg = JSON.stringify({
+    gameId: project.id,
+    gameName: project.name,
+    version: version.version,
+    entry: version.entry || 'index.html'
+  });
+  return (
+    '<script>window.__GAMEHUB__=' + cfg + ';</script>' +
+    '<script src="/sdk/gamehub-sdk.js"></script>' +
+    '<script src="/sdk/play-lobby.js" defer></script>'
+  );
+}
+
+function sendGameHtml(res, abs, project, version) {
+  if (!PLAY_LOBBY) {
+    res.type('html');
+    return res.sendFile(abs);
+  }
+  let html;
+  try {
+    const stat = fs.statSync(abs);
+    if (stat.size > MAX_INJECT_BYTES) {
+      res.type('html');
+      return res.sendFile(abs);
+    }
+    html = fs.readFileSync(abs, 'utf8');
+  } catch (e) {
+    return res.status(404).send('文件不存在');
+  }
+  const inject = lobbyBootstrap(project, version);
+  const idx = html.toLowerCase().lastIndexOf('</body>');
+  const out = idx === -1 ? html + inject : html.slice(0, idx) + inject + html.slice(idx);
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache');
+  return res.status(200).send(out);
+}
+
 // ==================== 在线预览 ====================
 // /play/<id>/            当前版本入口
 // /play/<id>/v/<n>/      指定版本入口
@@ -3632,8 +3692,7 @@ app.use('/play', async (req, res) => {
     const abs = versionSingleFile(version);
     if (!abs || !fs.existsSync(abs)) return res.status(404).send('文件已丢失');
     if (!versionFromPath) bump();
-    res.type('html');
-    return res.sendFile(abs);
+    return sendGameHtml(res, abs, project, version);
   }
 
   const dir = versionRoot(project, version);
@@ -3661,7 +3720,188 @@ app.use('/play', async (req, res) => {
   }
 
   if (!sub && !versionFromPath) bump();
+  if (/\.html?$/i.test(abs)) return sendGameHtml(res, abs, project, version);
   res.sendFile(abs);
+});
+
+// ==================== SDK：云排行榜 ====================
+// 每个玩家在每个游戏里只留最高分；排行榜按 score DESC, updatedAt ASC 取前 N。
+const MAX_SCORE = 1e12;
+const MAX_CHAT_LEN = 300;
+const ROOM_PREFIX = 'game:';
+
+const stmtScoreGet = db.prepare('SELECT * FROM scores WHERE gameId = ? AND userId = ?');
+const stmtScoreBest = db.prepare(
+  'SELECT * FROM scores WHERE gameId = ? AND userId = ?'
+);
+const stmtScoreInsert = db.prepare(`
+  INSERT INTO scores (id, gameId, userId, username, score, meta, createdAt, updatedAt)
+  VALUES (@id, @gameId, @userId, @username, @score, @meta, @createdAt, @updatedAt)
+`);
+// 只有更高分才覆盖，低分不会把记录改坏
+const stmtScoreRaise = db.prepare(`
+  UPDATE scores SET score = @score, username = @username, meta = @meta, updatedAt = @updatedAt
+  WHERE gameId = @gameId AND userId = @userId AND @score > score
+`);
+const stmtScoreBoard = db.prepare(`
+  SELECT userId, username, score, updatedAt
+  FROM scores WHERE gameId = ?
+  ORDER BY score DESC, updatedAt ASC
+  LIMIT ?
+`);
+const stmtScoreRank = db.prepare(
+  'SELECT COUNT(*) AS n FROM scores WHERE gameId = ? AND (score > ? OR (score = ? AND updatedAt < ?))'
+);
+
+function scoreBoard(gameId, limit) {
+  return stmtScoreBoard.all(gameId, limit).map((r, i) => ({
+    rank: i + 1,
+    userId: r.userId,
+    username: r.username,
+    score: r.score,
+    updatedAt: r.updatedAt
+  }));
+}
+
+function scoreRankOf(gameId, score, updatedAt) {
+  const row = stmtScoreRank.get(gameId, score, score, updatedAt || '');
+  return Number(row && row.n ? row.n : 0) + 1;
+}
+
+function submitScore(user, gameId, rawScore, meta) {
+  const score = Math.floor(Number(rawScore));
+  const now = new Date().toISOString();
+  const existing = stmtScoreGet.get(gameId, user.id);
+  if (!existing) {
+    stmtScoreInsert.run({
+      id: 'sc_' + crypto.randomBytes(8).toString('hex'),
+      gameId,
+      userId: user.id,
+      username: user.username,
+      score,
+      meta: meta || '',
+      createdAt: now,
+      updatedAt: now
+    });
+  } else if (score > existing.score) {
+    stmtScoreRaise.run({
+      gameId,
+      userId: user.id,
+      score,
+      username: user.username,
+      meta: meta || '',
+      updatedAt: now
+    });
+  }
+  const best = stmtScoreGet.get(gameId, user.id);
+  return {
+    ok: true,
+    improved: !existing || best.score > existing.score,
+    best: best.score,
+    previous: existing ? existing.score : null,
+    rank: scoreRankOf(gameId, best.score, best.updatedAt),
+    updatedAt: best.updatedAt
+  };
+}
+
+// ---------- 在线人数（REST，给未登录访客与监控用） ----------
+function roomOnline(gameId) {
+  if (!io) return 0;
+  return roomPlayers(ROOM_PREFIX + gameId).length;
+}
+
+app.get('/api/games/:id/online', (req, res) => {
+  const game = getGame(req.params.id);
+  if (!game) return res.status(404).json({ ok: false, error: '项目不存在' });
+  const room = ROOM_PREFIX + game.id;
+  res.json({ ok: true, gameId: game.id, count: roomOnline(game.id), players: roomPlayers(room).map((p) => p.username) });
+});
+
+// ---------- POST /api/sdk/score ----------
+app.post('/api/sdk/score', (req, res) => {
+  const auth = authenticate(req);
+  if (!auth) {
+    return res.status(401).json({ ok: false, error: '需要登录（Authorization: Bearer <JWT> 或 token <PAT>）' });
+  }
+  const gameId = String((req.body && req.body.gameId) || '').trim().slice(0, 64);
+  const game = getGame(gameId);
+  if (!game) return res.status(404).json({ ok: false, error: '项目不存在' });
+
+  const raw = req.body && req.body.score;
+  const score = Number(raw);
+  if (!Number.isFinite(score) || score < 0 || score > MAX_SCORE) {
+    return res.status(400).json({ ok: false, error: 'score 必须是 0 ~ 1e12 之间的数字' });
+  }
+  let meta = '';
+  if (req.body && req.body.meta !== undefined) {
+    try {
+      meta = JSON.stringify(req.body.meta).slice(0, 500);
+    } catch (e) {
+      meta = '';
+    }
+  }
+
+  let result;
+  try {
+    result = submitScore(auth.user, game.id, score, meta);
+  } catch (e) {
+    console.error('[sdk] 写排行榜失败:', e.message);
+    return res.status(500).json({ ok: false, error: '写入排行榜失败' });
+  }
+
+  // 房间里的玩家立刻看到新榜（失败不影响主流程）
+  try {
+    io.to(ROOM_PREFIX + game.id).emit('leaderboard:update', {
+      gameId: game.id,
+      top: scoreBoard(game.id, 10)
+    });
+  } catch (e) {
+    /* socket 未就绪 */
+  }
+  res.json(result);
+});
+
+// ---------- GET /api/sdk/leaderboard/:gameId ----------
+app.get('/api/sdk/leaderboard/:gameId', (req, res) => {
+  const game = getGame(req.params.gameId);
+  if (!game) return res.status(404).json({ ok: false, error: '项目不存在' });
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 10));
+  const top = scoreBoard(game.id, limit);
+
+  // 带 token 时顺带返回「我的排名」，SDK 面板要用
+  let me = null;
+  const auth = authenticate(req);
+  if (auth) {
+    const mine = stmtScoreBest.get(game.id, auth.user.id);
+    if (mine) {
+      me = {
+        rank: scoreRankOf(game.id, mine.score, mine.updatedAt),
+        username: mine.username,
+        score: mine.score,
+        updatedAt: mine.updatedAt
+      };
+    }
+  }
+  res.json({ ok: true, gameId: game.id, game: { id: game.id, name: game.name }, total: top.length, top, me });
+});
+
+// ---------- GET /api/sdk/me/:gameId ----------
+app.get('/api/sdk/me/:gameId', (req, res) => {
+  const auth = authenticate(req);
+  if (!auth) return res.status(401).json({ ok: false, error: '需要登录' });
+  const game = getGame(req.params.gameId);
+  if (!game) return res.status(404).json({ ok: false, error: '项目不存在' });
+  const mine = stmtScoreBest.get(game.id, auth.user.id);
+  if (!mine) return res.json({ ok: true, gameId: game.id, me: null });
+  res.json({
+    ok: true,
+    gameId: game.id,
+    me: {
+      rank: scoreRankOf(game.id, mine.score, mine.updatedAt),
+      score: mine.score,
+      updatedAt: mine.updatedAt
+    }
+  });
 });
 
 // 兜底
@@ -3693,7 +3933,164 @@ try {
   process.exit(1);
 }
 
-app.listen(PORT, () => {
+// ==================== 实时联机大厅（Socket.io） ====================
+const httpServer = http.createServer(app);
+
+// 允许的来源：同源永远放行；独立播放域名时把 MAIN_ORIGIN / PLAY_ORIGIN 列进去
+function socketOriginAllowed(origin) {
+  if (!origin) return true; // 同源 / 非浏览器客户端
+  const allowed = [MAIN_ORIGIN, PLAY_ORIGIN].filter(Boolean);
+  if (!allowed.length) return true; // 单域名部署，不额外限制
+  return allowed.some((o) => origin === o);
+}
+
+const io = new SocketServer(httpServer, {
+  path: '/socket.io',
+  serveClient: true,          // 客户端脚本由 /socket.io/socket.io.js 提供，不必走 CDN
+  pingInterval: 25000,
+  pingTimeout: 20000,
+  maxHttpBufferSize: 64 * 1024, // 聊天消息很小，别让人塞大包
+  cors: {
+    origin: (origin, cb) => (socketOriginAllowed(origin) ? cb(null, true) : cb(new Error('ORIGIN_NOT_ALLOWED'), false)),
+    credentials: false
+  }
+});
+
+// ---------- 房间工具 ----------
+// 同一个人可能在仓库页和站内 iframe 里各开一条连接（甚至多开标签），
+// 按用户名去重后才是「在线玩家数」，否则人数会翻倍。
+function roomPlayers(room) {
+  const ids = io.sockets.adapter.rooms.get(room);
+  if (!ids || !ids.size) return [];
+  const seen = new Set();
+  const out = [];
+  for (const id of ids) {
+    const s = io.sockets.sockets.get(id);
+    if (!s || !s.data || !s.data.user) continue;
+    const name = s.data.user.username;
+    if (seen.has(name)) continue;
+    seen.add(name);
+    out.push({ username: name, since: s.data.since || 0 });
+  }
+  return out.sort((a, b) => a.since - b.since);
+}
+
+function lobbyState(gameId) {
+  const room = ROOM_PREFIX + gameId;
+  const players = roomPlayers(room);
+  return { gameId, count: players.length, players: players.map((p) => p.username) };
+}
+
+function broadcastState(gameId) {
+  io.to(ROOM_PREFIX + gameId).emit('lobby:state', lobbyState(gameId));
+}
+
+// ---------- 鉴权中间件：没 token / token 无效一律拒绝连接 ----------
+io.use((socket, next) => {
+  const hs = socket.handshake || {};
+  const auth = hs.auth || {};
+  let raw = '';
+  if (typeof auth === 'string') raw = auth;
+  else if (auth && auth.token) raw = String(auth.token);
+  if (!raw && hs.headers && hs.headers.authorization) {
+    const m = String(hs.headers.authorization).match(/^(Bearer|token)\s+(.+)$/i);
+    if (m) raw = m[2].trim();
+  }
+  if (!raw) return next(new Error('AUTH_REQUIRED'));
+
+  let payload;
+  try {
+    payload = jwt.verify(raw, JWT_SECRET);
+  } catch (e) {
+    return next(new Error('AUTH_INVALID'));
+  }
+  const user = findUserById(payload.sub);
+  if (!user) return next(new Error('AUTH_INVALID'));
+
+  socket.data.user = publicUser(user);
+  socket.data.chatTimes = [];
+  socket.data.gameId = '';
+  socket.data.since = Date.now();
+  return next();
+});
+
+io.on('connection', (socket) => {
+  const user = socket.data.user;
+  socket.emit('lobby:hello', { username: user.username, socketId: socket.id });
+
+  // 加入某个游戏的房间
+  socket.on('lobby:join', (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const gameId = String((payload && payload.gameId) || '').trim().slice(0, 64);
+    const game = getGame(gameId);
+    if (!game) return reply({ ok: false, error: '项目不存在' });
+
+    // 一个连接同时只待在一个房间，切游戏时自动退出旧的
+    if (socket.data.gameId && socket.data.gameId !== game.id) {
+      const oldRoom = ROOM_PREFIX + socket.data.gameId;
+      const oldId = socket.data.gameId;
+      socket.leave(oldRoom);
+      socket.to(oldRoom).emit('lobby:player-leave', { username: user.username, ...lobbyState(oldId) });
+      broadcastState(oldId);
+    }
+
+    socket.join(ROOM_PREFIX + game.id);
+    socket.data.gameId = game.id;
+    const state = lobbyState(game.id);
+    socket.to(ROOM_PREFIX + game.id).emit('lobby:player-join', { username: user.username, ...state });
+    broadcastState(game.id);
+    reply({ ok: true, ...state });
+  });
+
+  socket.on('lobby:leave', () => {
+    const gameId = socket.data.gameId;
+    if (!gameId) return;
+    const room = ROOM_PREFIX + gameId;
+    socket.leave(room);
+    socket.data.gameId = '';
+    socket.to(room).emit('lobby:player-leave', { username: user.username, ...lobbyState(gameId) });
+    broadcastState(gameId);
+  });
+
+  // 聊天：限长、限频，纯文本广播
+  socket.on('chat:send', (payload, ack) => {
+    const reply = typeof ack === 'function' ? ack : () => {};
+    const gameId = socket.data.gameId;
+    if (!gameId) return reply({ ok: false, error: '还没进入房间' });
+
+    const text = String((payload && payload.text) || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+    if (!text) return reply({ ok: false, error: '消息不能为空' });
+    if (text.length > MAX_CHAT_LEN) return reply({ ok: false, error: `消息最多 ${MAX_CHAT_LEN} 字` });
+
+    // 简单限流：5 秒内最多 5 条
+    const now = Date.now();
+    socket.data.chatTimes = (socket.data.chatTimes || []).filter((t) => now - t < 5000);
+    if (socket.data.chatTimes.length >= 5) {
+      return reply({ ok: false, error: '发得太快了，稍等一下' });
+    }
+    socket.data.chatTimes.push(now);
+
+    const message = {
+      id: 'm_' + crypto.randomBytes(6).toString('hex'),
+      gameId,
+      username: user.username,
+      text,
+      at: new Date().toISOString()
+    };
+    io.to(ROOM_PREFIX + gameId).emit('chat:message', message);
+    reply({ ok: true, message });
+  });
+
+  socket.on('disconnect', (reason) => {
+    const gameId = socket.data.gameId;
+    if (!gameId) return;
+    const room = ROOM_PREFIX + gameId;
+    socket.to(room).emit('lobby:player-leave', { username: user.username, reason, ...lobbyState(gameId) });
+    broadcastState(gameId);
+  });
+});
+
+httpServer.listen(PORT, () => {
   const st = objectStorage.config();
   console.log(`Mini GameHub v${APP_VERSION} 已启动: http://localhost:${PORT}`);
   console.log(`[data] ${DATA_DIR}（database.db / uploads/）`);
@@ -3702,4 +4099,5 @@ app.listen(PORT, () => {
       ? `[storage] s3 · bucket=${st.bucket} · endpoint=${st.endpoint}${st.publicBase ? ' · cdn=' + st.publicBase : ''}`
       : '[storage] local · uploads/'
   );
+  console.log(`[realtime] socket.io · path=/socket.io · 鉴权=JWT · 大厅注入=${PLAY_LOBBY ? 'on' : 'off'}`);
 });

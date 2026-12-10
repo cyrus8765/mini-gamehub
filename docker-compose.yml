@@ -13,7 +13,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: mini-gamehub:2.8.0
+    image: mini-gamehub:2.9.0
     restart: unless-stopped
     env_file:
       - .env.production

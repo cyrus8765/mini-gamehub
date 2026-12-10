@@ -1,12 +1,12 @@
 # Mini GameHub
 
-**当前版本：v2.8.0**  
+**当前版本：v2.9.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，PAT + Webhook 的开放平台能力，以及“一句话生成小游戏”的 AI 创建。
 
-- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）+ @aws-sdk/client-s3（对象存储）
+- 技术栈：Node.js + Express + **socket.io**（联机大厅）+ multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）+ @aws-sdk/client-s3（对象存储）
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
 - 存储：元数据在 **SQLite（`database.db`）**；项目文件默认落 `uploads/`，也可切到 **S3 兼容对象存储**（`storage.js`，支持 OSS / COS / AWS S3 / MinIO），预览走 302 跳转到桶或 CDN
-- 端口：3000（生产用 Docker + Nginx 反代，见 [DEPLOY.md](DEPLOY.md)）
+- 端口：3000（生产用 Docker + Nginx 反代，WebSocket 需要 Nginx 单独放行，见 [DEPLOY.md](DEPLOY.md)）
 
 ## 启动
 
@@ -56,6 +56,59 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 ```
 
 迁移完把 `data.json` / `users.json` 删掉即可，服务运行时已完全不读它们。
+
+## 实时联机与游戏 SDK
+
+每个 `/play/<id>/` 页面都会自动注入联机浮窗（右下角胶囊，环境变量 `PLAY_LOBBY=0` 可关），
+游戏作者什么都不用做就有人数显示 + 实时聊天；要接排行榜就引一行 SDK：
+
+```html
+<script src="/sdk/gamehub-sdk.js"></script>
+<script>
+  GameHub.init();                          // 自动识别 gameId 与登录态
+  GameHub.submitScore(1234);               // 提交最好成绩（未登录会返回 ok:false）
+  GameHub.getLeaderboard(10).then(console.log);
+  GameHub.onChat(msg => console.log(msg.username, msg.text));
+</script>
+```
+
+| SDK 方法 | 说明 |
+|---|---|
+| `GameHub.init({gameId, token})` | 可选；默认从 `window.__GAMEHUB__` 与 `localStorage.gamehub_token` 取 |
+| `submitScore(score, meta?)` | 只保留每个玩家的最高分，返回 `{best, rank, improved}` |
+| `getLeaderboard(limit)` | Top N（默认 10，最多 50），带 token 时附带 `me` |
+| `getMyBest()` | 我的最好成绩与排名 |
+| `chat(text)` / `onChat(cb)` | 实时聊天（需进入房间） |
+| `onPlayers(cb)` / `getOnline()` | 在线人数与玩家列表 |
+| `onLeaderboard(cb)` | 有人刷新分数时实时推送 |
+
+| Socket 事件（服务端 → 客户端） | 说明 |
+|---|---|
+| `lobby:hello` | 连接成功，返回自己的用户名 |
+| `lobby:state` | `{gameId, count, players[]}`，进人/退人/加入时都会推 |
+| `lobby:player-join` / `lobby:player-leave` | 单个玩家进出提示 |
+| `chat:message` | `{id, gameId, username, text, at}` |
+| `leaderboard:update` | 该游戏前 10 名变化 |
+
+客户端 → 服务端：`lobby:join {gameId}`、`lobby:leave`、`chat:send {text}`（都支持 ack 回调）。
+
+### REST 接口
+
+| 接口 | 说明 |
+|---|---|
+| `POST /api/sdk/score` | `{gameId, score, meta?}`，需要 JWT 或 PAT；`score` 为 0~1e12 |
+| `GET /api/sdk/leaderboard/:gameId?limit=10` | 排行榜（可选 token 带 `me`） |
+| `GET /api/sdk/me/:gameId` | 我的成绩，需登录 |
+| `GET /api/games/:id/online` | 在线人数，无需登录（按用户名去重） |
+
+### 安全与限制
+
+- **连接必须带 JWT**：`io.use` 中间件校验 `handshake.auth.token`（也接受 `Authorization: Bearer`），无 token 回 `AUTH_REQUIRED`，伪造 token 回 `AUTH_INVALID`，握手阶段就断开。
+- 聊天：单条 ≤300 字、控制字符清洗、**5 秒内最多 5 条**；只广播纯文本，前端渲染全部转义。
+- 一个连接同时只在一个房间，切游戏自动退出旧房间；在线人数按用户名去重（仓库页 + 站内 iframe 各开一条连接不会算成两个人）。
+- 排行榜：`(gameId, userId)` 唯一，只有更高分才覆盖；名次用 `score DESC, updatedAt ASC` 计算，前端展示前 10。
+- **S3 模式注意**：`/play/*` 是 302 到 CDN，服务端注入不了浮窗，需要作者自己引 `/sdk/gamehub-sdk.js`（跨域时 `init({token})` 传 token）。
+- 多实例部署：socket.io 默认内存适配器，多副本要用 `@socket.io/redis-adapter`，否则房间人数各算各的。
 
 ## 功能
 
@@ -533,6 +586,7 @@ WEBHOOK_ALLOW_PRIVATE=1 npm start
 
 ## 版本历史
 
+- **v2.9.0**：实时联机与游戏 SDK——引入 `socket.io`（`/socket.io` 路径、客户端由服务端托管），`io.use` 强制 JWT 鉴权（无 token/伪造 token 直接拒绝握手），按 `game:<id>` 分房间广播进出人、聊天（≤300 字、5 秒 5 条限流）与实时榜单；新增 `scores` 表（`(gameId,userId)` 唯一、只涨不跌）与 `POST /api/sdk/score`、`GET /api/sdk/leaderboard/:gameId`、`GET /api/sdk/me/:gameId`、`GET /api/games/:id/online`；`/play` 入口 HTML 自动注入联机浮窗（Shadow DOM 隔离、`PLAY_LOBBY=0` 可关）；仓库页新增「联机大厅 + 云排行榜」侧栏；新增 `public/sdk/gamehub-sdk.js`（排行榜/聊天/在线人数，socket 按需加载）、`public/sdk/play-lobby.js`、`public/sdk/demo-clicker.html` 示例游戏；Nginx 增加 `/socket.io/` 独立 location（`Connection "upgrade"`、关闭缓冲、3600s 读超时），`proxy_params` 去掉写死的 `proxy_buffering on` 以便覆盖
 - **v2.8.0**：生产部署——新增 `Dockerfile`（node:22-alpine 两阶段构建：builder 装 python3/make/g++ 编译 better-sqlite3，runtime 只留 node_modules，非 root 运行 + tini + HEALTHCHECK）、`docker-compose.yml`（app + nginx + certbot，命名卷 `app-data`/`nginx-cache`/`certbot-conf`）、`deploy/nginx/` 全套配置（Gzip、`/play` 代理缓存 10 分钟且 `?_t=` 绕过、`/icons`/`/vendor` 长缓存、`app.css`/`app.js` no-cache、`service-worker.js` no-store、主站 CSP + HSTS + nosniff、可选 `play.` 子域物理隔离与 CORS）、`deploy/deploy.sh`（备份→构建→健康等待→冒烟→回滚）、`deploy/backup.sh`（SQLite 在线备份 API + uploads 打包 + 保留 N 份）、`deploy/init-letsencrypt.sh`（占位证书破解「证书不存在 nginx 起不来」死锁 → webroot 签发 → reload）；服务端新增 `DATA_DIR`（默认仍是项目根，容器里为 `/data`）与 `TRUST_PROXY`（默认信任一跳反代）；新增 `DEPLOY.md` 全流程手册与 `.env.production.example`
 - **v2.7.0**：对象存储——新增 `storage.js`（S3 兼容驱动，支持 OSS/COS/AWS S3/MinIO），`STORAGE_DRIVER=s3` 时 zip 解压到临时目录后逐对象推送（`games/<id>/v<n>/<path>`），原始 zip 存 `v<n>.zip`；`/play/*` 改为 HeadObject 校验后 302 到桶/CDN（私有桶走预签名）；树/源码/README/在线编辑/下载/删除/AI 生成全部接对象存储；新增 `game_versions.storage|manifest|zipKey` 与 `games.storage` 增量迁移、`.env.example` 配置模板、仓库页「☁ 云端存储」徽标；本地模式行为不变
 - **v2.6.0**：AI 生成小游戏——`POST /api/ai/generate` 调 OpenAI 兼容接口（DeepSeek 默认）生成 `index.html/style.css/script.js`，四层 JSON 解析兜底（剥围栏 / 括号配平 / 修尾逗号与中文引号 / 代码块拼装），自动落盘建项目并触发 Webhook；新增 `/ai-create` 页面（快捷模板、进度条 Loading、3 秒自动跳仓库、最近生成记录）、`ai_generations` 表与 24h 配额、`/api/ai/status`、`/api/ai/history`；service worker 版本号同步到 v2.6.0，并把 css/js 改为网络优先（之前缓存优先会让发版后的老用户持续吃到旧样式）；首页 tabs 旁新增「✨ AI 生成游戏」入口

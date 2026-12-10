@@ -276,6 +276,9 @@ docker compose start app
 | 上传后 500，日志 `SQLITE_CANTOPEN` | 卷权限不对 | `docker compose exec -u root app chown -R node:node /data` |
 | `database is locked` | 同时跑了两个 app 容器 | 只保留一个：`docker compose up -d --scale app=1`，别手动起第二个 |
 | 发版后样式没变 | 浏览器/Service Worker 缓存 | 已经是 `no-cache` + SW 网络优先；仍异常就强刷，或 DevTools → Application → Service Workers → Unregister |
+| 聊天一直发不出去 / 30 秒后掉线 | Nginx 没放行 WebSocket 升级 | 确认 `location /socket.io/` 里有 `proxy_set_header Connection "upgrade"`、`proxy_buffering off`；`curl -i -H "Connection: Upgrade" -H "Upgrade: websocket" http://域名/socket.io/?EIO=4\&transport=websocket` 应返回 101 |
+| 联机提示 `AUTH_REQUIRED` / `AUTH_INVALID` | 没登录或 token 过期 | 重新登录；独立播放域名时游戏内 `GameHub.init({token})` 显式传 token |
+| 多台服务器人数互不相通 | socket.io 默认内存适配器 | 加 `@socket.io/redis-adapter` + Redis，或先用 Nginx `ip_hash` 把同一用户固定到一台 |
 | 证书签发失败 | 域名没解析 / 80 被墙 | `curl -I http://域名/.well-known/acme-challenge/test`（先放个测试文件）；确认安全组放行 80 |
 | `nginx: [emerg] host not found in upstream "app"` | app 容器没在同一网络 | `docker compose ps` 确认 app 在跑，别用 `docker run` 单独起 app |
 | 构建时 better-sqlite3 报 `NODE_MODULE_VERSION` | 宿主机 Node 版本与镜像不一致 | 一律在容器里跑，别用宿主机 node 连接容器里的 node_modules |
@@ -313,7 +316,8 @@ docker history mini-gamehub:2.8.0 --human
 | `/data/database.db`（+ `-wal` / `-shm`） | 全部结构化数据 | 是，命名卷 `app-data` |
 | `/data/uploads/` | 本地存储模式下的项目文件 | 是 |
 | `/data/.jwt-secret` | 未设置 `JWT_SECRET` 时自动生成的密钥 | 是（生产建议直接用环境变量） |
-| `/app/public/` | 前端静态文件 | 否，随镜像 |
+| `/app/public/` | 前端静态文件（含 `/sdk/` 游戏 SDK） | 否，随镜像 |
+| WebSocket `/socket.io/` | 联机大厅长连接（不进 `/data`，无需持久化） | 否 |
 | `/var/cache/nginx/` | 代理缓存（`/play`、静态资源） | 是，命名卷 `nginx-cache` |
 | `/etc/letsencrypt/` | 证书 | 是，命名卷 `certbot-conf` |
 
@@ -333,6 +337,7 @@ docker history mini-gamehub:2.8.0 --human
 | `/app.css`、`/app.js` | `no-cache`，发版立即生效 |
 | `/service-worker.js` | `no-store`，否则 PWA 永远拿到旧外壳 |
 | `/manifest.json` | 1 小时 |
+| `/socket.io/` | 不缓存 + 关闭缓冲，`Connection "upgrade"`，读超时 3600s（否则聊天收不到、连接 40 秒就断） |
 | `/api/*` | 不缓存 |
 | HTML 页面 | 不缓存（登录态相关） |
 
