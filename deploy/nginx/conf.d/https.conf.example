@@ -1,0 +1,172 @@
+# =============================================================================
+# HTTPS 站点模板 —— 不要直接启用！
+# 由 deploy/init-letsencrypt.sh 自动把 __DOMAIN__ 替换成真实域名，
+# 生成为 conf.d/https.conf 后 reload。手动也行：
+#   sed 's/__DOMAIN__/gamehub.example.com/g' https.conf.example > https.conf
+#
+# 兼容 nginx 1.18（Ubuntu 22.04）与 1.27（官方 alpine 镜像）：
+# 用 `listen 443 ssl http2;` 而不是新版 `http2 on;`，两边都能过 -t。
+# =============================================================================
+
+# ---------- 80：除了 ACME 校验，全部 301 到 HTTPS ----------
+server {
+    listen      80;
+    listen      [::]:80;
+    server_name __DOMAIN__;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+        access_log off;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# ---------- 443：正式站点 ----------
+server {
+    listen      443 ssl http2;
+    listen      [::]:443 ssl http2;
+    server_name __DOMAIN__;
+
+    ssl_certificate     /etc/letsencrypt/live/__DOMAIN__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__DOMAIN__/privkey.pem;
+    ssl_trusted_certificate /etc/letsencrypt/live/__DOMAIN__/chain.pem;
+
+    # TLS 1.2 + 1.3，去掉已知弱套件
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_timeout 1d;
+    ssl_session_tickets off;
+    # OCSP 装订：证书链里没有 OCSP 地址时 nginx 会自动跳过
+    ssl_stapling on;
+    ssl_stapling_verify on;
+    resolver 223.5.5.5 119.29.29.29 valid=300s ipv6=off;
+    resolver_timeout 5s;
+
+    client_max_body_size 64m;
+
+    include /etc/nginx/snippets/security_headers_https.conf;
+
+    # ---------- ACME 校验（续期时 80 被重定向也要留这条路） ----------
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+        access_log off;
+    }
+
+    location = /healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # ---------- API ----------
+    location /api/ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_cache off;
+        proxy_pass http://gamehub_app;
+    }
+
+    # ---------- 游戏运行页（缓存 + 跨域/沙箱相关头） ----------
+    location ^~ /play/ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+
+        # CSP 由 Node 下发（带 frame-ancestors），此处不重复添加
+        # 若 /play 拆到独立域名，这里再加 CORS（见 play-domain.conf.example）
+
+        proxy_cache           play_cache;
+        proxy_cache_key       "$scheme$host$request_uri";
+        proxy_cache_valid     200 302 10m;
+        proxy_cache_valid     404 1m;
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+        proxy_cache_bypass    $arg__t $http_cache_control;
+        proxy_no_cache        $arg__t $http_cache_control;
+        proxy_ignore_headers  Set-Cookie Vary Expires Cache-Control;
+        # 上游自己会发 Cache-Control: public, max-age=0，留着会阻止 nginx 缓存并产生重复头
+        proxy_hide_header     Cache-Control;
+        proxy_hide_header     Expires;
+
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Cache-Control  "public, max-age=300" always;
+
+        proxy_pass http://gamehub_app;
+    }
+
+    location = /service-worker.js {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        proxy_cache off;
+        proxy_pass http://gamehub_app;
+    }
+
+    location = /manifest.json {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=3600" always;
+        proxy_cache static_cache;
+        proxy_cache_valid 200 1h;
+        proxy_pass http://gamehub_app;
+    }
+
+    location ^~ /vendor/ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_cache static_cache;
+        proxy_cache_valid 200 7d;
+        proxy_ignore_headers Set-Cookie Expires Cache-Control;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Expires;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Cache-Control "public, max-age=2592000, immutable" always;
+        proxy_pass http://gamehub_app;
+    }
+
+    location ^~ /icons/ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_cache static_cache;
+        proxy_cache_valid 200 7d;
+        proxy_ignore_headers Set-Cookie Expires Cache-Control;
+        proxy_hide_header Cache-Control;
+        proxy_hide_header Expires;
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Cache-Control "public, max-age=604800" always;
+        proxy_pass http://gamehub_app;
+    }
+
+    location ~* ^/(app\.(css|js))$ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache" always;
+        proxy_pass http://gamehub_app;
+    }
+
+    location / {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+        include /etc/nginx/snippets/csp_app.conf;
+        proxy_cache off;
+        proxy_pass http://gamehub_app;
+    }
+
+    location = /favicon.ico {
+        include /etc/nginx/snippets/security_headers_https.conf;
+        return 302 /icons/icon-192.png;
+    }
+
+    location ~ /\.(?!well-known) {
+        deny all;
+        access_log off;
+    }
+}

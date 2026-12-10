@@ -1,0 +1,87 @@
+# =============================================================================
+# 可选：把游戏运行页拆到独立域名，做「物理隔离」
+# 启用后主站与游戏页不同源，游戏脚本读不到主站 Cookie / localStorage，
+# 这是比 sandbox 属性更硬的隔离；代价是要多一个 DNS 记录和一张证书。
+#
+# 用法：
+#   1) DNS 增加 A 记录 play.example.com -> 服务器 IP
+#   2) .env.production 里：
+#        MAIN_ORIGIN=https://gamehub.example.com
+#        PLAY_ORIGIN=https://play.gamehub.example.com
+#   3) init-letsencrypt.sh 加 -d play.gamehub.example.com（脚本支持多域）
+#   4) cp 本文件 play-domain.conf，替换 __PLAY_DOMAIN__ / __MAIN_ORIGIN__
+#   5) csr 里 main 的 CSP frame-src 放行播放域名（snippets/csp_app.conf 已留位）
+#   6) docker compose restart app && docker compose exec nginx nginx -s reload
+# =============================================================================
+
+server {
+    listen      80;
+    listen      [::]:80;
+    server_name __PLAY_DOMAIN__;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type text/plain;
+        access_log off;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+server {
+    listen      443 ssl http2;
+    listen      [::]:443 ssl http2;
+    server_name __PLAY_DOMAIN__;
+
+    ssl_certificate     /etc/letsencrypt/live/__PLAY_DOMAIN__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__PLAY_DOMAIN__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_session_cache shared:SSL:10m;
+    ssl_session_tickets off;
+
+    # 游戏页不需要大请求体
+    client_max_body_size 8m;
+
+    include /etc/nginx/snippets/security_headers_https.conf;
+
+    location ^~ /play/ {
+        include /etc/nginx/snippets/proxy_params.conf;
+        include /etc/nginx/snippets/security_headers_https.conf;
+
+        # 跨域：只允许主站把游戏放进 iframe / 拉取资源
+        add_header Access-Control-Allow-Origin  "__MAIN_ORIGIN__" always;
+        add_header Access-Control-Allow-Methods "GET, HEAD, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Range, If-None-Match, If-Modified-Since" always;
+        add_header Access-Control-Expose-Headers "Content-Length, Content-Range, ETag" always;
+        add_header Vary "Origin" always;
+        # 游戏页不使用 Cookie，直接关掉，减少泄露面
+        add_header Access-Control-Allow-Credentials "false" always;
+
+        # CSP 依然由 Node 下发（它知道 MAIN_ORIGIN，会写进 frame-ancestors）
+
+        if ($request_method = OPTIONS) {
+            return 204;
+        }
+
+        proxy_cache           play_cache;
+        proxy_cache_key       "$scheme$host$request_uri";
+        proxy_cache_valid     200 302 10m;
+        proxy_cache_valid     404 1m;
+        proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;
+        proxy_cache_bypass    $arg__t;
+        proxy_no_cache        $arg__t;
+        proxy_ignore_headers  Set-Cookie Vary;
+
+        add_header X-Cache-Status $upstream_cache_status always;
+        add_header Cache-Control  "public, max-age=300" always;
+
+        proxy_pass http://gamehub_app;
+    }
+
+    # 播放域名下其它路径一律拒绝，避免它变成主站的旁路入口
+    location / {
+        return 404;
+    }
+}
