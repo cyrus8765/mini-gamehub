@@ -103,6 +103,9 @@ cd /srv
 git clone https://github.com/cyrus8765/mini-gamehub.git
 cd mini-gamehub
 
+# 浏览器上传的脚本没有可执行位，先补上（也可以用 bash deploy/xxx.sh 直接跑）
+chmod +x deploy/*.sh
+
 # 3.1 生产环境变量
 cp .env.production.example .env.production
 chmod 600 .env.production
@@ -224,8 +227,8 @@ git pull && ./deploy/deploy.sh
 ./deploy/deploy.sh --rollback
 
 # 备份（SQLite 在线快照 + uploads 打包，默认保留 14 份）
-./deploy/backup.sh
-KEEP=30 ./deploy/backup.sh
+bash deploy/backup.sh
+KEEP=30 bash deploy/backup.sh
 
 # 日志
 docker compose logs -f --tail=100 app
