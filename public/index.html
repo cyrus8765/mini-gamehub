@@ -32,8 +32,17 @@
   </header>
 
   <div class="wrap">
-    <h1>全部作品</h1>
-    <div class="sub">上传 HTML5 小游戏，生成作品页，随处嵌入</div>
+    <h1>探索</h1>
+    <div class="sub">搜索、按标签筛选、看排行榜，或者直接玩点热门作品</div>
+
+    <!-- Trending：最近 7 天 Star 增长最快 -->
+    <div class="card explore" id="trendCard" style="display:none">
+      <div class="section-head">
+        <h2>🔥 Trending</h2>
+        <span class="count">最近 7 天 Star 涨得最快</span>
+      </div>
+      <div class="trend-row" id="trendRow"></div>
+    </div>
 
     <!-- 上传（登录后可用） -->
     <div class="card" id="uploadCard" style="display:none">
@@ -90,6 +99,24 @@
         <button type="button" class="tab is-active" data-tab="all">全部作品</button>
         <button type="button" class="tab" data-tab="feed">关注动态</button>
       </div>
+
+      <!-- 搜索 / 标签 / 排序（只在“全部作品”下显示） -->
+      <div class="filters" id="filters">
+        <div class="search-bar">
+          <input type="search" id="searchInput" placeholder="搜索项目名或简介，例如：塔防、Canvas" maxlength="60" autocomplete="off" />
+          <select id="sortSelect" class="sort-select" title="排序方式">
+            <option value="latest">最新发布</option>
+            <option value="stars">最多 Star</option>
+            <option value="plays">最多游玩</option>
+          </select>
+        </div>
+        <div class="tag-cloud" id="tagCloud"></div>
+        <div class="filter-state" id="filterState" style="display:none">
+          <span id="filterText"></span>
+          <button type="button" class="link-btn" id="clearFilter">清除筛选</button>
+        </div>
+      </div>
+
       <div class="section-head">
         <h2 id="listTitle">游戏列表</h2>
         <span class="count" id="count">0 个</span>
@@ -120,9 +147,22 @@
     const fileHint = document.getElementById('fileHint');
     const tabsEl = document.getElementById('tabs');
     const listTitle = document.getElementById('listTitle');
+    const trendCard = document.getElementById('trendCard');
+    const trendRow = document.getElementById('trendRow');
+    const filtersEl = document.getElementById('filters');
+    const searchInput = document.getElementById('searchInput');
+    const sortSelect = document.getElementById('sortSelect');
+    const tagCloud = document.getElementById('tagCloud');
+    const filterState = document.getElementById('filterState');
+    const filterText = document.getElementById('filterText');
+    const clearFilter = document.getElementById('clearFilter');
 
     let currentUser = null;
     let activeTab = 'all';
+    let keyword = '';
+    let activeTag = '';
+    let sortKey = 'latest';
+    let searchTimer = null;
 
     // ?update=<gameId> → 更新版本模式
     const params = new URLSearchParams(location.search);
@@ -151,15 +191,125 @@
       });
     }
 
+    // 拼查询串：只在有值时带上参数
+    function buildQuery() {
+      const qs = new URLSearchParams();
+      if (keyword) qs.set('keyword', keyword);
+      if (activeTag) qs.set('tag', activeTag);
+      if (sortKey && sortKey !== 'latest') qs.set('sort', sortKey);
+      const str = qs.toString();
+      return str ? '?' + str : '';
+    }
+
+    function syncFilterState() {
+      const parts = [];
+      if (keyword) parts.push('关键词「' + keyword + '」');
+      if (activeTag) parts.push('标签「' + activeTag + '」');
+      filterState.style.display = parts.length ? 'flex' : 'none';
+      filterText.textContent = parts.join(' · ');
+    }
+
     async function loadGames() {
       try {
-        const res = await apiFetch('/api/games');
+        const res = await apiFetch('/api/games' + buildQuery());
         const data = await res.json();
-        render(data.games || []);
+        const games = data.games || [];
+        render(
+          games,
+          keyword || activeTag ? '没有匹配的项目，换个关键词或标签试试' : '还没有游戏，先上传一个吧'
+        );
+        syncFilterState();
       } catch (e) {
         setMsg('列表加载失败：' + e.message, 'err');
       }
     }
+
+    // 标签云
+    function renderTags(tags) {
+      tagCloud.innerHTML = '';
+      const list = tags && tags.length
+        ? tags
+        : [
+            { name: 'HTML5', count: 0 },
+            { name: 'Canvas', count: 0 },
+            { name: '塔防', count: 0 },
+            { name: '动作', count: 0 }
+          ];
+      list.forEach(function (tag) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'tag-chip' + (activeTag === tag.name ? ' is-active' : '');
+        chip.textContent = tag.count ? tag.name + ' ' + tag.count : tag.name;
+        chip.addEventListener('click', function () {
+          activeTag = activeTag === tag.name ? '' : tag.name;
+          renderTags(list);
+          loadGames();
+        });
+        tagCloud.appendChild(chip);
+      });
+    }
+
+    async function loadTags() {
+      try {
+        const res = await fetch('/api/tags');
+        const data = await res.json();
+        window.__lastTags = data.tags || [];
+        renderTags(window.__lastTags);
+      } catch (e) {
+        renderTags([]);
+      }
+    }
+
+    // Trending 探索位
+    async function loadTrending() {
+      try {
+        const res = await apiFetch('/api/trending?limit=6');
+        const data = await res.json();
+        const games = data.games || [];
+        if (!games.length) {
+          trendCard.style.display = 'none';
+          return;
+        }
+        trendCard.style.display = 'block';
+        trendRow.innerHTML = '';
+        games.forEach(function (game) {
+          const card = buildGameCard(game, { currentUser: currentUser });
+          card.classList.add('trend-card');
+          const hot = document.createElement('div');
+          hot.className = 'trend-badge';
+          hot.textContent = '7 天 +' + (game.weekStars || 0) + ' ⭐';
+          card.appendChild(hot);
+          trendRow.appendChild(card);
+        });
+      } catch (e) {
+        trendCard.style.display = 'none';
+      }
+    }
+
+    // 搜索防抖：停止输入 500ms 才发请求
+    searchInput.addEventListener('input', function () {
+      const value = searchInput.value.trim();
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () {
+        keyword = value;
+        if (activeTab !== 'all') setTab('all');
+        else loadGames();
+      }, 500);
+    });
+
+    sortSelect.addEventListener('change', function () {
+      sortKey = sortSelect.value;
+      loadGames();
+    });
+
+    clearFilter.addEventListener('click', function () {
+      keyword = '';
+      activeTag = '';
+      searchInput.value = '';
+      renderTags(window.__lastTags || []);
+      loadTags();
+      loadGames();
+    });
 
     // 关注动态：调用 /api/feed
     async function loadFeed() {
@@ -196,6 +346,7 @@
         btn.classList.toggle('is-active', btn.getAttribute('data-tab') === tab);
       });
       listTitle.textContent = tab === 'feed' ? '关注动态' : '游戏列表';
+      filtersEl.style.display = tab === 'feed' ? 'none' : 'block';
       if (tab === 'feed') loadFeed();
       else loadGames();
     }
@@ -340,6 +491,8 @@
         }
       }
       setTab('all');
+      loadTags();
+      loadTrending();
     })();
   </script>
 </body>

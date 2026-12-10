@@ -626,3 +626,94 @@ button.primary:disabled { opacity: .6; cursor: not-allowed; }
   .user-head { flex-wrap: wrap; }
   .user-actions { width: 100%; padding-top: 0; }
 }
+
+/* ---------- 探索 / 搜索 / 标签 / 排行榜 ---------- */
+.explore { margin-bottom: 20px; }
+.trend-row {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+  scroll-snap-type: x proximity;
+}
+.trend-row .trend-card {
+  position: relative;
+  flex: 0 0 210px;
+  scroll-snap-align: start;
+  margin: 0;
+}
+.trend-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  background: rgba(29, 33, 41, 0.78);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 7px;
+  border-radius: 999px;
+}
+
+.filters { margin: 0 0 16px; }
+.search-bar { display: flex; gap: 10px; align-items: center; }
+.search-bar input[type="search"] {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #d9dde3;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #1d2129;
+  outline: none;
+  background: #fff;
+}
+.search-bar input[type="search"]:focus { border-color: #3370ff; }
+.sort-select {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid #d9dde3;
+  border-radius: 6px;
+  background: #fff;
+  font-size: 13px;
+  color: #4e5969;
+  cursor: pointer;
+}
+
+.tag-cloud { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.tag-chip {
+  appearance: none;
+  border: 1px solid #e5e6eb;
+  background: #f7f8fa;
+  color: #4e5969;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.tag-chip:hover { border-color: #3370ff; color: #3370ff; }
+.tag-chip.is-active { background: #3370ff; border-color: #3370ff; color: #fff; }
+
+.filter-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 12px;
+  color: #7a828c;
+}
+.link-btn {
+  appearance: none;
+  border: none;
+  background: none;
+  color: #3370ff;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+.link-btn:hover { text-decoration: underline; }
+
+@media (max-width: 640px) {
+  .search-bar { flex-wrap: wrap; }
+  .sort-select { width: 100%; }
+}
