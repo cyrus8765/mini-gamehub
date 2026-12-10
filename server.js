@@ -281,6 +281,22 @@ CREATE TABLE IF NOT EXISTS webhooks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_webhooks_game ON webhooks(gameId);
+
+-- AI 生成记录（也用于每日配额统计）
+CREATE TABLE IF NOT EXISTS ai_generations (
+  id        TEXT PRIMARY KEY,
+  userId    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  gameId    TEXT NOT NULL DEFAULT '',
+  prompt    TEXT NOT NULL,
+  model     TEXT NOT NULL DEFAULT '',
+  tokens    INTEGER NOT NULL DEFAULT 0,
+  ms        INTEGER NOT NULL DEFAULT 0,
+  ok        INTEGER NOT NULL DEFAULT 1,
+  error     TEXT NOT NULL DEFAULT '',
+  createdAt TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_user_time ON ai_generations(userId, createdAt);
 `);
 
 // ---------- 行 → 对象 ----------
@@ -1486,6 +1502,387 @@ app.delete('/api/tokens/:id', requireAuth, (req, res) => {
   res.json({ ok: true, revoked: req.params.id, tokens: listTokens(req.user.id) });
 });
 
+// ==================== AI 生成项目 ====================
+// 兼容 OpenAI Chat Completions 协议的任意服务：DeepSeek / OpenAI / 自建网关
+const LLM_BASE_URL = String(process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1')
+  .replace(/\/+$/, '');
+const LLM_API_KEY = String(process.env.LLM_API_KEY || '').trim();
+const LLM_MODEL = String(process.env.LLM_MODEL || 'deepseek-chat');
+const LLM_TIMEOUT_MS = Math.min(
+  Math.max(parseInt(process.env.LLM_TIMEOUT_MS, 10) || 120000, 10000),
+  300000
+);
+const AI_MAX_PER_DAY = Math.min(
+  Math.max(parseInt(process.env.AI_MAX_PER_DAY, 10) || 10, 1),
+  100
+);
+const AI_MAX_CONCURRENT = 2;
+const AI_MAX_FILES = 20;
+const AI_MAX_FILE_BYTES = 200 * 1024;
+const AI_MAX_TOTAL_BYTES = 800 * 1024;
+const AI_PROMPT_MAX = 500;
+
+const AI_ALLOWED_EXT = new Set([
+  '.html', '.htm', '.css', '.js', '.json', '.md', '.txt', '.svg'
+]);
+
+const stmtAiInsert = db.prepare(`
+  INSERT INTO ai_generations (id, userId, gameId, prompt, model, tokens, ms, ok, error, createdAt)
+  VALUES (@id, @userId, @gameId, @prompt, @model, @tokens, @ms, @ok, @error, @createdAt)
+`);
+const stmtAiCountToday = db.prepare(
+  "SELECT COUNT(*) AS c FROM ai_generations WHERE userId = ? AND ok = 1 AND createdAt >= ?"
+);
+const stmtAiRecent = db.prepare(
+  'SELECT * FROM ai_generations WHERE userId = ? ORDER BY createdAt DESC LIMIT ?'
+);
+
+let aiRunning = 0;
+
+function aiQuotaUsed(userId) {
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  return stmtAiCountToday.get(String(userId), since).c;
+}
+
+function aiLog(entry) {
+  try {
+    stmtAiInsert.run({
+      id: 'ai_' + crypto.randomBytes(8).toString('hex'),
+      userId: String(entry.userId),
+      gameId: entry.gameId || '',
+      prompt: String(entry.prompt || '').slice(0, 1000),
+      model: entry.model || LLM_MODEL,
+      tokens: Number(entry.tokens) || 0,
+      ms: Number(entry.ms) || 0,
+      ok: entry.ok ? 1 : 0,
+      error: String(entry.error || '').slice(0, 300),
+      createdAt: new Date().toISOString()
+    });
+  } catch (e) {
+    console.error('[ai] 记录写入失败:', e.message);
+  }
+}
+
+// ---------- 请求大模型 ----------
+const AI_SYSTEM_PROMPT = `你是一个资深 HTML5 小游戏工程师。根据用户描述，直接输出一个可以双击打开就玩的完整小游戏。
+必须只返回一个 JSON 对象，不要任何解释文字，不要 Markdown 代码块。格式：
+{
+  "name": "游戏名（中文，≤20 字）",
+  "description": "一句话简介（≤60 字）",
+  "tags": ["HTML5", "Canvas", "动作"],
+  "files": [
+    { "path": "index.html", "content": "<!DOCTYPE html>..." },
+    { "path": "style.css", "content": "..." },
+    { "path": "script.js", "content": "..." }
+  ]
+}
+硬性要求：
+1. 必须包含 index.html，并在其中用相对路径引用 style.css 与 script.js。
+2. 只用原生 HTML/CSS/JS，禁止外链 CDN、禁止 import、禁止 fetch 外部资源。
+3. 代码要完整可运行，不许写 TODO 或省略号。
+4. 适配手机与桌面，canvas 自适应窗口，键盘与触屏都要能操作。
+5. 用 requestAnimationFrame 驱动主循环，有开始/失败/重开流程。
+6. files 里所有 content 必须是可直接写入文件的完整文本，JSON 字符串要正确转义（换行用 \\n）。`;
+
+function aiUserPrompt(prompt, name) {
+  return (
+    `请生成一个可以直接运行的小游戏。需求：${prompt}` +
+    (name ? `\n项目名称请用：${name}` : '')
+  );
+}
+
+async function callLlm(prompt, name, useJsonMode) {
+  const payload = {
+    model: LLM_MODEL,
+    temperature: 0.7,
+    max_tokens: 8000,
+    messages: [
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: aiUserPrompt(prompt, name) }
+    ]
+  };
+  if (useJsonMode) payload.response_format = { type: 'json_object' };
+
+  const res = await axios.post(`${LLM_BASE_URL}/chat/completions`, payload, {
+    headers: {
+      Authorization: 'Bearer ' + LLM_API_KEY,
+      'Content-Type': 'application/json'
+    },
+    timeout: LLM_TIMEOUT_MS,
+    validateStatus: () => true,
+    maxContentLength: 32 * 1024 * 1024,
+    maxBodyLength: 32 * 1024 * 1024
+  });
+
+  if (res.status < 200 || res.status >= 300) {
+    const detail =
+      (res.data && res.data.error && (res.data.error.message || res.data.error)) ||
+      (typeof res.data === 'string' ? res.data.slice(0, 200) : '');
+    const err = new Error(
+      `模型接口返回 ${res.status}${detail ? '：' + String(detail).slice(0, 200) : ''}`
+    );
+    err.status = res.status === 401 || res.status === 403 ? 502 : 502;
+    err.upstreamStatus = res.status;
+    throw err;
+  }
+
+  const choice = res.data && res.data.choices && res.data.choices[0];
+  const content = choice && choice.message && choice.message.content;
+  if (!content || typeof content !== 'string') {
+    throw Object.assign(new Error('模型没有返回内容'), { status: 502 });
+  }
+  return {
+    content,
+    usage: (res.data && res.data.usage) || {},
+    model: (res.data && res.data.model) || LLM_MODEL
+  };
+}
+
+// ---------- 健壮 JSON 解析 ----------
+function stripBom(text) {
+  return String(text || '').replace(/^\uFEFF/, '').trim();
+}
+
+// 去掉 ```json ... ``` 包裹（模型最常见的“礼貌”）
+function stripCodeFence(text) {
+  const t = stripBom(text);
+  const m = t.match(/```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)```/);
+  if (m && m[1]) {
+    const inner = m[1].trim();
+    // 只有当围栏里像 JSON 时才整体替换，否则保留原文交给后面的兜底
+    if (/^[{[]/.test(inner)) return inner;
+  }
+  return t;
+}
+
+// 从任意文本里抠出第一个括号配平的 JSON 对象（跳过字符串里的括号）
+function extractJsonObject(text) {
+  const t = String(text || '');
+  const start = t.indexOf('{');
+  if (start < 0) return '';
+  let depth = 0;
+  let inStr = false;
+  let escape = false;
+  for (let i = start; i < t.length; i += 1) {
+    const ch = t[i];
+    if (inStr) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === '"') inStr = false;
+      continue;
+    }
+    if (ch === '"') inStr = true;
+    else if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return t.slice(start, i + 1);
+    }
+  }
+  return '';
+}
+
+// 常见语法小瑕疵修复：尾逗号、中文引号、注释
+function repairJson(raw) {
+  let t = String(raw || '');
+  t = t.replace(/^\uFEFF/, '');
+  t = t.replace(/[\u201c\u201d]/g, '"').replace(/[\u2018\u2019]/g, "'");
+  t = t.replace(/\/\*[\s\S]*?\*\//g, '');
+  t = t.replace(/(^|[^:"'\\])\/\/[^\n\r]*/g, '$1'); // 保 http:// 这类
+  t = t.replace(/,\s*([}\]])/g, '$1');
+  return t;
+}
+
+function tryParseJson(text) {
+  if (!text) return null;
+  try {
+    const v = JSON.parse(text);
+    return v && typeof v === 'object' ? v : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// 兜底：模型不按格式给 JSON，而是给了几个带语言标记的代码块
+const FENCE_FILE_HINTS = [
+  { re: /^html?$/i, path: 'index.html' },
+  { re: /^css$/i, path: 'style.css' },
+  { re: /^(js|javascript)$/i, path: 'script.js' },
+  { re: /^json$/i, path: 'data.json' },
+  { re: /^markdown|^md$/i, path: 'README.md' }
+];
+
+function salvagFromFences(text) {
+  const files = [];
+  const seen = new Set();
+  const re = /```([a-zA-Z0-9_./-]*)[ \t]*([^\n]*)\n([\s\S]*?)```/g;
+  let m;
+  while ((m = re.exec(String(text || '')))) {
+    const lang = (m[1] || '').toLowerCase().trim();
+    const meta = (m[2] || '').trim();
+    const body = m[3] || '';
+    if (!body.trim()) continue;
+
+    let filename = '';
+    // ```html index.html 这种写法
+    const metaFile = meta.match(/([A-Za-z0-9_./-]+\.(?:html?|css|js|json|md|svg))/i);
+    if (metaFile) filename = metaFile[1];
+    if (!filename && /^[A-Za-z0-9_./-]+\.(html?|css|js|json|md|svg)$/i.test(lang)) {
+      filename = lang;
+    }
+    if (!filename) {
+      const hint = FENCE_FILE_HINTS.find((h) => h.re.test(lang));
+      filename = hint ? hint.path : '';
+    }
+    if (!filename) continue;
+
+    filename = filename.replace(/^\.?\//, '');
+    if (seen.has(filename)) continue;
+    seen.add(filename);
+    files.push({ path: filename, content: body });
+  }
+  return files;
+}
+
+// 返回 { files: [{path, content}], name, description, tags }
+function parseModelOutput(text) {
+  const candidates = [];
+  const raw = stripBom(text);
+
+  candidates.push(raw);
+  candidates.push(stripCodeFence(raw));
+  const objText = extractJsonObject(raw);
+  if (objText) {
+    candidates.push(objText);
+    candidates.push(repairJson(objText));
+  }
+  candidates.push(repairJson(stripCodeFence(raw)));
+
+  for (const c of candidates) {
+    const data = tryParseJson(c);
+    if (!data) continue;
+    const files = normalizeFilesInput(data);
+    if (files.length) {
+      return {
+        files,
+        name: typeof data.name === 'string' ? data.name.trim() : '',
+        description:
+          typeof data.description === 'string' ? data.description.trim() : '',
+        tags: Array.isArray(data.tags) ? data.tags : []
+      };
+    }
+  }
+
+  // 最后一招：从代码块里拼文件
+  const salvaged = salvagFromFences(raw);
+  if (salvaged.length) {
+    return { files: salvaged, name: '', description: '', tags: [] };
+  }
+
+  const err = new Error('无法解析模型返回的代码，请重试或换个描述');
+  err.status = 502;
+  err.rawPreview = raw.slice(0, 400);
+  throw err;
+}
+
+// files 支持 [{path, content}] 或 { "index.html": "..." }
+function normalizeFilesInput(data) {
+  const out = [];
+  const push = (p, c) => {
+    const filePath = String(p || '').trim();
+    const content = typeof c === 'string' ? c : (c == null ? '' : String(c));
+    if (!filePath || !content.trim()) return;
+    out.push({ path: filePath, content });
+  };
+
+  if (Array.isArray(data.files)) {
+    for (const f of data.files) {
+      if (!f || typeof f !== 'object') continue;
+      push(f.path || f.name || f.filename, f.content || f.code || f.text || '');
+    }
+  } else if (data.files && typeof data.files === 'object') {
+    for (const k of Object.keys(data.files)) push(k, data.files[k]);
+  } else if (Array.isArray(data.code)) {
+    for (const f of data.code) {
+      if (f && typeof f === 'object') push(f.path || f.name, f.content || f.code);
+    }
+  } else {
+    // 单文件形态：{ html: "...", css: "...", js: "..." }
+    if (typeof data.html === 'string') push('index.html', data.html);
+    if (typeof data.css === 'string') push('style.css', data.css);
+    if (typeof data.js === 'string') push('script.js', data.js);
+    if (typeof data.javascript === 'string') push('script.js', data.javascript);
+  }
+  return sanitizeFiles(out);
+}
+
+// 路径与体积校验，返回可落盘的干净列表
+function sanitizeFiles(files) {
+  const result = [];
+  const seen = new Set();
+  let total = 0;
+
+  for (const f of files) {
+    let rel = String(f.path || '')
+      .replace(/\\/g, '/')
+      .replace(/^\.?\//, '')
+      .trim();
+    if (!rel) continue;
+    if (rel.startsWith('/') || /^[a-zA-Z]:\//.test(rel)) continue;
+    if (rel.split('/').some((seg) => seg === '..' || seg === '')) continue;
+    if (rel.length > 120) continue;
+
+    const ext = path.extname(rel).toLowerCase();
+    if (!AI_ALLOWED_EXT.has(ext)) continue;
+
+    const content = String(f.content || '').replace(/^\uFEFF/, '');
+    if (!content.trim()) continue;
+    if (Buffer.byteLength(content) > AI_MAX_FILE_BYTES) continue;
+    if (seen.has(rel.toLowerCase())) continue;
+
+    total += Buffer.byteLength(content);
+    if (total > AI_MAX_TOTAL_BYTES) break;
+
+    seen.add(rel.toLowerCase());
+    result.push({ path: rel, content });
+    if (result.length >= AI_MAX_FILES) break;
+  }
+
+  if (!result.length) return result;
+
+  // 没有 index.html：把唯一的 html 改名，或补一个
+  const hasIndex = result.some((f) => f.path.toLowerCase() === 'index.html');
+  if (!hasIndex) {
+    const firstHtml = result.find((f) => /\.html?$/i.test(f.path) && !f.path.includes('/'));
+    if (firstHtml) firstHtml.path = 'index.html';
+  }
+  return result;
+}
+
+// 把生成的文件落到 uploads/<id>/v1/
+function writeGeneratedProject(files) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+  const id = Date.now().toString(36) + crypto.randomBytes(4).toString('hex');
+  const relDir = path.join(id, 'v1');
+  const destDir = path.join(UPLOAD_DIR, relDir);
+  fs.mkdirSync(destDir, { recursive: true });
+
+  let size = 0;
+  for (const f of files) {
+    const target = safeJoin(destDir, f.path);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, f.content, 'utf8');
+    size += Buffer.byteLength(f.content);
+  }
+
+  return {
+    id,
+    relDir,
+    size,
+    fileCount: files.length,
+    entry: detectEntry(destDir) || 'index.html'
+  };
+}
+
 // ==================== 上传 / 发布新版本 ====================
 app.post('/api/upload', requireAuth, (req, res) => {
   upload.single('game')(req, res, async (err) => {
@@ -1709,6 +2106,220 @@ app.post('/api/upload', requireAuth, (req, res) => {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
     }
   });
+});
+
+// ==================== AI 生成接口 ====================
+function aiStatusPayload(user) {
+  const used = user ? aiQuotaUsed(user.id) : 0;
+  let host = '';
+  try {
+    host = new URL(LLM_BASE_URL).host;
+  } catch (e) {
+    host = '';
+  }
+  return {
+    configured: !!LLM_API_KEY,
+    model: LLM_MODEL,
+    endpoint: host,
+    quota: {
+      limit: AI_MAX_PER_DAY,
+      used,
+      remaining: Math.max(0, AI_MAX_PER_DAY - used)
+    },
+    busy: aiRunning >= AI_MAX_CONCURRENT
+  };
+}
+
+app.get('/api/ai/status', optionalAuth, (req, res) => {
+  res.json({ ok: true, ai: aiStatusPayload(req.user) });
+});
+
+app.get('/api/ai/history', requireAuth, (req, res) => {
+  const rows = stmtAiRecent.all(String(req.user.id), 10).map((r) => ({
+    id: r.id,
+    gameId: r.gameId,
+    prompt: r.prompt,
+    model: r.model,
+    tokens: r.tokens,
+    ms: r.ms,
+    ok: !!r.ok,
+    error: r.error,
+    createdAt: r.createdAt
+  }));
+  res.json({ ok: true, history: rows });
+});
+
+// 生成一个可运行的小游戏项目：调模型 → 解析 JSON → 落盘 → 建记录
+app.post('/api/ai/generate', requireAuth, async (req, res) => {
+  const prompt = String(req.body.prompt || '').trim();
+  const wantedName = String(req.body.name || '').trim().slice(0, 40);
+
+  if (!LLM_API_KEY) {
+    return res.status(503).json({
+      ok: false,
+      error:
+        '服务端还没配置模型密钥：请设置环境变量 LLM_API_KEY（DeepSeek / OpenAI 均可）后重启',
+      needConfig: true
+    });
+  }
+  if (prompt.length < 4) {
+    return res.status(400).json({ ok: false, error: '请描述一下你想要什么游戏（至少 4 个字）' });
+  }
+  if (prompt.length > AI_PROMPT_MAX) {
+    return res
+      .status(400)
+      .json({ ok: false, error: `描述最多 ${AI_PROMPT_MAX} 字，太长模型也抓不住重点` });
+  }
+
+  const used = aiQuotaUsed(req.user.id);
+  if (used >= AI_MAX_PER_DAY) {
+    return res.status(429).json({
+      ok: false,
+      error: `24 小时内最多生成 ${AI_MAX_PER_DAY} 次，已经用完了，过一会儿再来`,
+      quota: { limit: AI_MAX_PER_DAY, used }
+    });
+  }
+  if (aiRunning >= AI_MAX_CONCURRENT) {
+    return res
+      .status(429)
+      .json({ ok: false, error: '当前生成任务已满，请稍等十几秒再试' });
+  }
+
+  aiRunning += 1;
+  const startedAt = Date.now();
+  let modelUsed = LLM_MODEL;
+
+  try {
+    let out;
+    try {
+      // 支持 json_object 的服务直接要 JSON，更稳
+      out = await callLlm(prompt, wantedName, true);
+    } catch (e) {
+      if (e.upstreamStatus === 400) {
+        // 有些网关不认 response_format，退回普通模式
+        out = await callLlm(prompt, wantedName, false);
+      } else {
+        throw e;
+      }
+    }
+    modelUsed = out.model || LLM_MODEL;
+
+    const parsed = parseModelOutput(out.content);
+    const files = sanitizeFiles(parsed.files);
+    if (!files.length) {
+      const err = new Error('模型返回的代码不完整（没有可用的 html/css/js 文件），请重试');
+      err.status = 502;
+      throw err;
+    }
+
+    const written = writeGeneratedProject(files);
+    const now = new Date().toISOString();
+
+    const name =
+      (wantedName || parsed.name || prompt.replace(/[\r\n]+/g, ' ').slice(0, 20)).slice(0, 40) ||
+      'AI 小游戏';
+    const tags = Array.from(
+      new Set(
+        (Array.isArray(parsed.tags) ? parsed.tags : [])
+          .map((t) => String(t).trim().slice(0, 12))
+          .filter(Boolean)
+          .concat(['AI 生成'])
+      )
+    ).slice(0, 6);
+
+    const project = normalizeProject({
+      id: written.id,
+      type: 'zip',
+      isZip: true,
+      name,
+      description:
+        (parsed.description || '').slice(0, 200) ||
+        `由 AI 根据「${prompt.slice(0, 40)}」生成`,
+      cover: '',
+      tags,
+      plays: 0,
+      author: req.user.username,
+      userId: req.user.id,
+      versions: [
+        {
+          version: 1,
+          dir: written.relDir,
+          entry: written.entry,
+          size: written.size,
+          fileCount: written.fileCount,
+          createdAt: now
+        }
+      ],
+      currentVersion: 1,
+      createdAt: now,
+      updatedAt: now
+    });
+
+    insertGame(project);
+    emitGameEvent(
+      'version',
+      project,
+      {
+        version: 1,
+        previousVersion: null,
+        entry: project.entry,
+        size: project.size,
+        fileCount: project.fileCount,
+        created: true,
+        ai: true
+      },
+      req.user
+    );
+
+    const ms = Date.now() - startedAt;
+    aiLog({
+      userId: req.user.id,
+      gameId: project.id,
+      prompt,
+      model: modelUsed,
+      tokens: out.usage && out.usage.total_tokens,
+      ms,
+      ok: true
+    });
+
+    res.json({
+      ok: true,
+      game: viewWithSocial(project, req.user.id),
+      meta: {
+        model: modelUsed,
+        ms,
+        tokens: (out.usage && out.usage.total_tokens) || 0,
+        files: files.map((f) => ({ path: f.path, bytes: Buffer.byteLength(f.content) })),
+        quota: {
+          limit: AI_MAX_PER_DAY,
+          used: used + 1,
+          remaining: Math.max(0, AI_MAX_PER_DAY - used - 1)
+        }
+      }
+    });
+  } catch (e) {
+    const ms = Date.now() - startedAt;
+    const status = e.status || 500;
+    console.error('[ai] 生成失败:', e.message);
+    aiLog({
+      userId: req.user.id,
+      prompt,
+      model: modelUsed,
+      ms,
+      ok: false,
+      error: e.message
+    });
+
+    res.status(status).json({
+      ok: false,
+      error:
+        status === 504 || /timeout/i.test(e.message)
+          ? '模型响应超时了，换个更简单的描述再试一次'
+          : e.message || '生成失败'
+    });
+  } finally {
+    aiRunning -= 1;
+  }
 });
 
 // ==================== 列表 / 详情 ====================
@@ -2428,6 +3039,9 @@ app.get('/settings', (req, res) =>
 );
 app.get('/api-docs', (req, res) =>
   res.sendFile(path.join(ROOT, 'public', 'api-docs.html'))
+);
+app.get('/ai-create', (req, res) =>
+  res.sendFile(path.join(ROOT, 'public', 'ai-create.html'))
 );
 
 // 用户主页 /u/<username>

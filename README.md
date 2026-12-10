@@ -1,7 +1,7 @@
 # Mini GameHub
 
-**当前版本：v2.5.0**  
-最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，以及 PAT + Webhook 的开放平台能力。
+**当前版本：v2.6.0**  
+最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，PAT + Webhook 的开放平台能力，以及“一句话生成小游戏”的 AI 创建。
 
 - 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
@@ -47,6 +47,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 用户主页 `/u/:username`：首字母头像、作品数 / Star 数 / 粉丝 / 关注、Ta 的作品与 Ta Star 过的项目，可一键关注（不能关注自己）
 - 关注动态：首页「关注动态」Tab 走 `/api/feed`，按更新时间倒序显示你关注的作者的作品；卡片和仓库页的作者名都能点进主页
 - 评论：登录后可发表（≤500 字），列表显示首字母头像、用户名、时间、内容，只能删自己的
+- AI 创建 `/ai-create`：输入一句需求（或点快捷模板：贪吃蛇 / 飞机大战 / 2048 / 打砖块 / 像素跑酷 / 记忆翻牌），后端调大模型生成 `index.html + style.css + script.js`，自动解析、落盘、建项目，完成后跳仓库页
 - 开放平台：`/settings` 生成 Personal Access Token（PAT），`Authorization: token <PAT>` 即可在 curl / CI / 脚本里以你的身份上传代码；服务端只存 SHA-256 哈希，明文仅展示一次
 - Webhook：仓库页「Webhook」卡片可为项目配置回调地址，收到 Star、新评论、发布新版本时异步 POST JSON（HMAC-SHA256 签名），不阻塞主请求
 - API 文档：`/api-docs` 列出全部接口、鉴权方式、curl 上传示例与 Webhook 验签方法
@@ -62,6 +63,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | `/u/:username` | 用户主页：资料 + 作品 + Star 过的项目 + 关注按钮 |
 | `/settings` | 设置：账号信息 + 开发者设置（PAT 生成 / 列表 / 吊销） |
 | `/api-docs` | 开放 API 文档 |
+| `/ai-create` | AI 创建：描述需求 → 生成可玩项目 |
 | `/g/:id` | 仓库主页（README + 文件树），`?v=2` 查看历史版本 |
 | `/g/:id/blob/*?v=2` | 代码查看页（可带版本号） |
 | `/play/:id` | 单文件项目：直接返回 html |
@@ -106,6 +108,9 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | POST | `/api/games/:id/webhooks` | 新增，body：`url`、`events[]`（star/comment/version）、`secret?`（仅作者，每项目上限 5 个） |
 | DELETE | `/api/webhooks/:id` | 删除 Webhook（仅本人） |
 | POST | `/api/webhooks/:id/test` | 发一条 `ping` 测试推送（异步，响应只表示已入队） |
+| GET | `/api/ai/status` | 模型是否配置、模型名、当前账号 24h 配额剩余 |
+| POST | `/api/ai/generate` | `{prompt, name?}` 调模型生成项目，返回 `game` + `meta`（模型、耗时、tokens、文件清单） |
+| GET | `/api/ai/history` | 最近 10 次生成记录（成功/失败原因） |
 
 ## 安全措施
 
@@ -265,6 +270,54 @@ PLAY_ORIGIN=https://play.example.com MAIN_ORIGIN=https://gamehub.example.com npm
 - 编辑器整块占满，工具栏换行，编辑区 `.CodeMirror` 固定 320px、textarea 最小 300px，按钮两列排布
 - 顶栏不再吸顶、探索区卡片收窄、搜索与排序下拉竖排、用户主页头部堆叠
 
+## AI 生成小游戏
+
+### 1. 配置
+
+```bash
+# DeepSeek（默认）
+LLM_API_KEY=sk-xxxxxxxx LLM_MODEL=deepseek-chat npm start
+
+# OpenAI
+LLM_API_KEY=sk-xxxxxxxx LLM_MODEL=gpt-4o-mini LLM_BASE_URL=https://api.openai.com/v1 npm start
+
+# 任意 OpenAI 兼容网关 / 本地模型
+LLM_API_KEY=anything LLM_BASE_URL=http://127.0.0.1:8000/v1 LLM_MODEL=qwen2.5-coder npm start
+```
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `LLM_API_KEY` | 空 | 不配则 `/api/ai/generate` 返回 503 并提示，前端显示“未配置模型” |
+| `LLM_BASE_URL` | `https://api.deepseek.com/v1` | 只填到 `/v1`，代码里拼 `/chat/completions` |
+| `LLM_MODEL` | `deepseek-chat` | 模型名 |
+| `LLM_TIMEOUT_MS` | `120000` | 单次请求超时（10s–300s） |
+| `AI_MAX_PER_DAY` | `10` | 每账号 24 小时生成次数上限 |
+
+并发保护：同一进程最多 2 个生成任务，满了返回 429。
+
+### 2. 一次生成做了什么
+
+1. 用固定 system prompt 要求模型**只返回 JSON**：`{name, description, tags, files:[{path, content}]}`，并约束“原生 JS、无 CDN、无 TODO、canvas 自适应、键鼠触屏都能玩”。
+2. 优先带 `response_format: {type:'json_object'}`；网关不认这个参数（400）时自动去掉重试一次。
+3. 解析（四层兜底，见下）→ 校验文件（路径、扩展名、单文件 200KB、总量 800KB、最多 20 个）→ 缺 `index.html` 时把唯一 html 改名或补一个。
+4. 写盘到 `uploads/<新id>/v1/`，`insertGame()` 建记录（`type: zip`），并触发 `version` Webhook。
+5. 记一条 `ai_generations`（prompt / model / tokens / 耗时 / 成功与否），用于配额与“最近生成”。
+
+### 3. 解析为什么这么啰嗦
+
+大模型返回的代码几乎不会老实给纯 JSON，实际遇到过的形态：
+
+| 形态 | 处理 |
+| --- | --- |
+| 前后带解释文字 | `extractJsonObject()` 扫括号配平（跳过字符串内的括号与转义）抠出对象 |
+| ` ```json … ``` ` 围栏 | `stripCodeFence()` 剥掉围栏再解析 |
+| 尾逗号、中文引号、`//` 注释 | `repairJson()` 修一遍（保留 `http://` 里的冒号斜杠） |
+| 干脆只给三段代码块 ` ```html / ```css / ```js ` | `salvagFromFences()` 按语言标记拼成 index.html / style.css / script.js |
+| 单个对象 `{html, css, js}` | `normalizeFilesInput()` 兼容 |
+| 完全不是代码 | 返回 502「无法解析模型返回的代码」 |
+
+实测四种返回（纯 JSON / 围栏 JSON + 尾逗号 + 中文引号 / 三段代码块 / 纯文字）分别命中前四条路径。
+
 ## 开放平台
 
 ### 1. Personal Access Token（PAT）
@@ -350,6 +403,7 @@ WEBHOOK_ALLOW_PRIVATE=1 npm start
 
 ## 版本历史
 
+- **v2.6.0**：AI 生成小游戏——`POST /api/ai/generate` 调 OpenAI 兼容接口（DeepSeek 默认）生成 `index.html/style.css/script.js`，四层 JSON 解析兜底（剥围栏 / 括号配平 / 修尾逗号与中文引号 / 代码块拼装），自动落盘建项目并触发 Webhook；新增 `/ai-create` 页面（快捷模板、进度条 Loading、3 秒自动跳仓库、最近生成记录）、`ai_generations` 表与 24h 配额、`/api/ai/status`、`/api/ai/history`；service worker 版本号同步到 v2.6.0，并把 css/js 改为网络优先（之前缓存优先会让发版后的老用户持续吃到旧样式）；首页 tabs 旁新增「✨ AI 生成游戏」入口
 - **v2.5.0**：开放平台——新增 `user_tokens`（PAT 只存 SHA-256 哈希、明文仅展示一次、60 秒节流更新 `lastUsedAt`）与 `webhooks` 表；鉴权中间件同时支持 `Authorization: Bearer <JWT>` 与 `Authorization: token <PAT>`，PAT 可直接走 `/api/upload` 发版；Star / 评论 / 发版事件触发异步 Webhook（内存队列 3 并发、5 秒超时、`X-GameHub-Signature-256` HMAC 签名、内网地址与重定向防护）；新增 `/settings` 开发者设置页、仓库页 Webhook 卡片与 `/api-docs` 文档页
 - **v2.4.0**：安全与 PWA——`/play/*` 全量 CSP + 安全响应头，仓库页新增「站内试玩」沙箱 iframe（sandbox + no-referrer），支持 `PLAY_ORIGIN` 独立播放域名（附 Nginx 配置）；新增 `manifest.json`、`service-worker.js`（外壳预缓存 + 离线首页 + 安装提示），服务端按正确 MIME 托管；移动端 <768px 文件树/编辑器改为上下排列
 - **v2.3.0**：Explore 探索——`/api/games` 支持 `keyword` / `tag` / `sort`（名称与简介 LIKE 匹配、标签精确匹配、按 Star 或游玩数排序，动态 SQL 全参数绑定）；新增 `/api/trending`（7 天 Star 增长榜）与 `/api/tags`（标签云）；首页加搜索框（500ms 防抖）、标签云、排序菜单与 Trending 横向卡片
