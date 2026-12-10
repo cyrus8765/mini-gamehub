@@ -1,11 +1,11 @@
 # Mini GameHub
 
-**当前版本：v2.6.0**  
+**当前版本：v2.7.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，PAT + Webhook 的开放平台能力，以及“一句话生成小游戏”的 AI 创建。
 
-- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）
+- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）+ @aws-sdk/client-s3（对象存储）
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
-- 存储：元数据全部落在 **SQLite（`database.db`，better-sqlite3）**，项目文件仍在 `uploads/`
+- 存储：元数据在 **SQLite（`database.db`）**；项目文件默认落 `uploads/`，也可切到 **S3 兼容对象存储**（`storage.js`，支持 OSS / COS / AWS S3 / MinIO），预览走 302 跳转到桶或 CDN
 - 端口：3000
 
 ## 启动
@@ -47,6 +47,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 用户主页 `/u/:username`：首字母头像、作品数 / Star 数 / 粉丝 / 关注、Ta 的作品与 Ta Star 过的项目，可一键关注（不能关注自己）
 - 关注动态：首页「关注动态」Tab 走 `/api/feed`，按更新时间倒序显示你关注的作者的作品；卡片和仓库页的作者名都能点进主页
 - 评论：登录后可发表（≤500 字），列表显示首字母头像、用户名、时间、内容，只能删自己的
+- 云存储：`STORAGE_DRIVER=s3` 后 zip 不再落本地盘，解压到临时目录后逐个推对象存储（`games/<id>/v<n>/<path>`），原始 zip 存 `games/<id>/v<n>.zip`；`/play/*` 直接 302 到桶 / CDN，源码下载回流原始 zip
 - AI 创建 `/ai-create`：输入一句需求（或点快捷模板：贪吃蛇 / 飞机大战 / 2048 / 打砖块 / 像素跑酷 / 记忆翻牌），后端调大模型生成 `index.html + style.css + script.js`，自动解析、落盘、建项目，完成后跳仓库页
 - 开放平台：`/settings` 生成 Personal Access Token（PAT），`Authorization: token <PAT>` 即可在 curl / CI / 脚本里以你的身份上传代码；服务端只存 SHA-256 哈希，明文仅展示一次
 - Webhook：仓库页「Webhook」卡片可为项目配置回调地址，收到 Star、新评论、发布新版本时异步 POST JSON（HMAC-SHA256 签名），不阻塞主请求
@@ -270,6 +271,107 @@ PLAY_ORIGIN=https://play.example.com MAIN_ORIGIN=https://gamehub.example.com npm
 - 编辑器整块占满，工具栏换行，编辑区 `.CodeMirror` 固定 320px、textarea 最小 300px，按钮两列排布
 - 顶栏不再吸顶、探索区卡片收窄、搜索与排序下拉竖排、用户主页头部堆叠
 
+## 对象存储（S3 兼容）
+
+默认 `STORAGE_DRIVER=local`，行为和以前完全一致（走 `uploads/`）。改成 `s3` 后，所有项目文件都进桶，本地不再留副本。
+
+### 1. 配置模板
+
+仓库根目录有 `.env.example`，关键项：
+
+| 变量 | 说明 |
+| --- | --- |
+| `STORAGE_DRIVER` | `local`（默认）/ `s3` |
+| `S3_PROVIDER` | `aws` / `oss` / `cos`，配合 region 自动拼端点 |
+| `S3_REGION` | 如 `us-east-1`、`oss-cn-hangzhou`、`ap-guangzhou` |
+| `S3_ENDPOINT` | 自建 / MinIO 必填，如 `http://127.0.0.1:9000` |
+| `S3_BUCKET` | 桶名 |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 访问密钥（也认 `S3_ACCESS_KEY` / `S3_SECRET_KEY`） |
+| `S3_FORCE_PATH_STYLE` | MinIO 设 `true`；公有云一般 `false` |
+| `S3_KEY_PREFIX` | 对象前缀，默认 `games` |
+| `S3_PUBLIC_BASE_URL` | 公共读桶 / CDN 域名，填了 `/play` 就 302 到它 |
+| `S3_PRESIGN_EXPIRES` | 私有桶签名地址有效期，默认 3600 秒 |
+
+```bash
+# 阿里云 OSS
+STORAGE_DRIVER=s3 S3_PROVIDER=oss S3_REGION=oss-cn-hangzhou \
+S3_BUCKET=my-gamehub S3_ACCESS_KEY_ID=xxx S3_SECRET_ACCESS_KEY=xxx \
+S3_PUBLIC_BASE_URL=https://my-gamehub.oss-cn-hangzhou.aliyuncs.com npm start
+
+# 腾讯云 COS
+STORAGE_DRIVER=s3 S3_PROVIDER=cos S3_REGION=ap-guangzhou \
+S3_BUCKET=gamehub-1250000000 S3_ACCESS_KEY_ID=xxx S3_SECRET_ACCESS_KEY=xxx npm start
+
+# AWS S3
+STORAGE_DRIVER=s3 S3_REGION=ap-northeast-1 S3_BUCKET=my-gamehub \
+S3_ACCESS_KEY_ID=xxx S3_SECRET_ACCESS_KEY=xxx npm start
+```
+
+### 2. 对象怎么放
+
+```
+games/<gameId>/v1/index.html
+games/<gameId>/v1/style.css
+games/<gameId>/v1/js/game.js
+games/<gameId>/v1.zip              # 原始压缩包，下载直接回流
+games/<gameId>/v2/index.html
+```
+
+- 解压后逐文件 `PutObject`，`Content-Type` 按扩展名推断（html/css/js/png/mp3/wasm…），`Cache-Control: public, max-age=300`
+- 文件清单（路径 + 大小）同时写进 `game_versions.manifest`，文件树 / 源码浏览 / 在线编辑都靠它，不用 List 对象
+- `game_versions.storage` 记录 `local|s3`，老数据自动当 `local` 处理，两种存储可以混存
+
+### 3. 各路由在 s3 模式下的行为
+
+| 路由 | 行为 |
+| --- | --- |
+| `POST /api/upload` | 解压到系统临时目录 → 逐个推对象 → 原始 zip 也上传 → 删临时目录；本地 `uploads/` 不留文件 |
+| `GET /play/:id/*` | `HeadObject` 确认存在后 **302** 到 `S3_PUBLIC_BASE_URL/<key>`；没配公共域名则 302 到预签名地址 |
+| `GET /api/games/:id/tree` | 直接读 `manifest` 还原成原来的嵌套结构，前端零改动 |
+| `GET .../blob`、`/readme` | `GetObject` 取文本（blob 仍按 1MB 截断） |
+| `PUT/POST/DELETE .../file` | 改对象 + 更新 `manifest` 与体积；入口 html 被删会自动换一个 |
+| `GET .../download` | 有 `v<n>.zip` 直接流式回流（带 `X-Source-Object` 头）；没有就按 `manifest` 现场打包 |
+| `DELETE /api/games/:id` | `ListObjectsV2` 后逐个删 `games/<id>/` 下所有对象 |
+| `POST /api/ai/generate` | 生成后整批推对象存储，再删本地临时目录 |
+
+> 注意：`/play` 的 CSP 头只作用于「302 那一跳」。真正的 HTML 由桶/CDN 返回，安全头要在桶策略或 CDN 上配；iframe 的 `sandbox` 依旧生效。不想 302、想保留同源 CSP，就别配 `S3_PUBLIC_BASE_URL` 以外的方案，或自己加一层反向代理。
+
+### 4. 本地没有云账号怎么测
+
+用 MinIO（推荐，行为最接近线上）：
+
+```bash
+docker run -d --name minio -p 9000:9000 -p 9001:9001 \
+  -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
+  -v /tmp/minio-data:/data minio/minio server /data --console-address ":9001"
+
+# 建桶并设公共读（控制台 9001 点也行）
+docker exec minio mc alias set local http://127.0.0.1:9000 minioadmin minioadmin
+docker exec minio mc mb local/gamehub
+docker exec minio mc anonymous set download local/gamehub
+
+STORAGE_DRIVER=s3 S3_ENDPOINT=http://127.0.0.1:9000 S3_REGION=us-east-1 \
+S3_BUCKET=gamehub S3_ACCESS_KEY_ID=minioadmin S3_SECRET_ACCESS_KEY=minioadmin \
+S3_FORCE_PATH_STYLE=true S3_PUBLIC_BASE_URL=http://127.0.0.1:9000/gamehub npm start
+```
+
+不装 Docker 也能测：`npm i -D s3rver` 后起一个纯 JS 的 S3 模拟服务（本轮验证就是用它的），配置同上，把桶名换成它初始化的桶即可。
+
+### 5. 权限最小化建议
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": ["s3:PutObject", "s3:GetObject", "s3:DeleteObject", "s3:ListBucket"],
+    "Resource": ["arn:aws:s3:::gamehub", "arn:aws:s3:::gamehub/games/*"]
+  }]
+}
+```
+
+桶本身建议只开 `games/*` 的公共读（或全部走 CDN + 私有桶签名），别把整个桶裸奔。
+
 ## AI 生成小游戏
 
 ### 1. 配置
@@ -403,6 +505,7 @@ WEBHOOK_ALLOW_PRIVATE=1 npm start
 
 ## 版本历史
 
+- **v2.7.0**：对象存储——新增 `storage.js`（S3 兼容驱动，支持 OSS/COS/AWS S3/MinIO），`STORAGE_DRIVER=s3` 时 zip 解压到临时目录后逐对象推送（`games/<id>/v<n>/<path>`），原始 zip 存 `v<n>.zip`；`/play/*` 改为 HeadObject 校验后 302 到桶/CDN（私有桶走预签名）；树/源码/README/在线编辑/下载/删除/AI 生成全部接对象存储；新增 `game_versions.storage|manifest|zipKey` 与 `games.storage` 增量迁移、`.env.example` 配置模板、仓库页「☁ 云端存储」徽标；本地模式行为不变
 - **v2.6.0**：AI 生成小游戏——`POST /api/ai/generate` 调 OpenAI 兼容接口（DeepSeek 默认）生成 `index.html/style.css/script.js`，四层 JSON 解析兜底（剥围栏 / 括号配平 / 修尾逗号与中文引号 / 代码块拼装），自动落盘建项目并触发 Webhook；新增 `/ai-create` 页面（快捷模板、进度条 Loading、3 秒自动跳仓库、最近生成记录）、`ai_generations` 表与 24h 配额、`/api/ai/status`、`/api/ai/history`；service worker 版本号同步到 v2.6.0，并把 css/js 改为网络优先（之前缓存优先会让发版后的老用户持续吃到旧样式）；首页 tabs 旁新增「✨ AI 生成游戏」入口
 - **v2.5.0**：开放平台——新增 `user_tokens`（PAT 只存 SHA-256 哈希、明文仅展示一次、60 秒节流更新 `lastUsedAt`）与 `webhooks` 表；鉴权中间件同时支持 `Authorization: Bearer <JWT>` 与 `Authorization: token <PAT>`，PAT 可直接走 `/api/upload` 发版；Star / 评论 / 发版事件触发异步 Webhook（内存队列 3 并发、5 秒超时、`X-GameHub-Signature-256` HMAC 签名、内网地址与重定向防护）；新增 `/settings` 开发者设置页、仓库页 Webhook 卡片与 `/api-docs` 文档页
 - **v2.4.0**：安全与 PWA——`/play/*` 全量 CSP + 安全响应头，仓库页新增「站内试玩」沙箱 iframe（sandbox + no-referrer），支持 `PLAY_ORIGIN` 独立播放域名（附 Nginx 配置）；新增 `manifest.json`、`service-worker.js`（外壳预缓存 + 离线首页 + 安装提示），服务端按正确 MIME 托管；移动端 <768px 文件树/编辑器改为上下排列

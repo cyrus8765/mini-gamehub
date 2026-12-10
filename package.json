@@ -1,6 +1,6 @@
 {
   "name": "mini-gamehub",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "private": true,
   "description": "HTML5 项目托管平台：ZIP 多文件、版本管理、Star/评论/关注、搜索排行榜、在线编辑，SQLite 存储，支持 PWA 与沙箱预览",
   "main": "server.js",
@@ -8,6 +8,8 @@
     "start": "node server.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1188.0",
+    "@aws-sdk/s3-request-presigner": "^3.1188.0",
     "@highlightjs/cdn-assets": "^11.12.0",
     "adm-zip": "^0.6.1",
     "axios": "^1.22.0",

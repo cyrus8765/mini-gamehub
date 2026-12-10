@@ -5,6 +5,7 @@ const { marked } = require('marked');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
+const objectStorage = require('./storage');
 const fs = require('fs');
 const path = require('path');
 
@@ -97,14 +98,19 @@ function rmrf(target) {
 // ---------- 数据结构 ----------
 // version: { version, dir?, file?, entry, size, fileCount, createdAt }
 function normalizeVersion(v) {
+  let manifest = v.manifest || '';
+  if (Array.isArray(manifest)) manifest = JSON.stringify(manifest);
   return {
     version: Number(v.version) || 1,
-    dir: String(v.dir || ''), // zip 版本：相对 uploads/ 的目录（如 <id>/v2）
-    file: String(v.file || ''), // 单文件版本：uploads/ 下的文件名
+    dir: String(v.dir || ''), // local：相对 uploads/ 的目录；s3：对象前缀 games/<id>/v<n>
+    file: String(v.file || ''), // 单文件版本：local 文件名 / s3 对象 key
     entry: String(v.entry || ''),
     size: Number(v.size) || 0,
     fileCount: Number(v.fileCount) || 0,
-    createdAt: v.createdAt || ''
+    createdAt: v.createdAt || '',
+    storage: String(v.storage || 'local'), // 'local' | 's3'
+    manifest: String(manifest || ''), // s3：JSON 数组 [{path,size}]
+    zipKey: String(v.zipKey || '') // s3：原始压缩包 key
   };
 }
 
@@ -156,6 +162,7 @@ function normalizeProject(g) {
 
   return {
     id: String(g.id || ''),
+    storage: String(g.storage || (versions[0] && versions[0].storage) || 'local'),
     type,
     isZip: type === 'zip',
     name: g.name || '未命名项目',
@@ -299,6 +306,20 @@ CREATE TABLE IF NOT EXISTS ai_generations (
 CREATE INDEX IF NOT EXISTS idx_ai_user_time ON ai_generations(userId, createdAt);
 `);
 
+// ---------- 增量迁移：对象存储相关字段 ----------
+function ensureColumn(table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    console.log(`[db] 迁移：${table}.${column} 已添加`);
+  }
+}
+
+ensureColumn('game_versions', 'storage', "storage TEXT NOT NULL DEFAULT 'local'");
+ensureColumn('game_versions', 'manifest', "manifest TEXT NOT NULL DEFAULT ''");
+ensureColumn('game_versions', 'zipKey', "zipKey TEXT NOT NULL DEFAULT ''");
+ensureColumn('games', 'storage', "storage TEXT NOT NULL DEFAULT 'local'");
+
 // ---------- 行 → 对象 ----------
 function normalizeComment(c) {
   return {
@@ -319,7 +340,10 @@ function versionFromRow(r) {
     entry: r.entry,
     size: r.size,
     fileCount: r.fileCount,
-    createdAt: r.createdAt
+    createdAt: r.createdAt,
+    storage: r.storage,
+    manifest: r.manifest,
+    zipKey: r.zipKey
   });
 }
 
@@ -340,6 +364,7 @@ function gameFromRow(row, versionRows) {
     fileCount: row.fileCount,
     currentVersion: row.currentVersion,
     versions: versionRows.map(versionFromRow),
+    storage: row.storage,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   });
@@ -375,25 +400,28 @@ const stmtVersionsByGame = db.prepare(
 );
 const stmtInsertGame = db.prepare(`
   INSERT INTO games (id, name, description, cover, tags, type, userId, author, plays,
-                     entry, size, fileCount, currentVersion, createdAt, updatedAt)
+                     entry, size, fileCount, currentVersion, storage, createdAt, updatedAt)
   VALUES (@id, @name, @description, @cover, @tags, @type, @userId, @author, @plays,
-          @entry, @size, @fileCount, @currentVersion, @createdAt, @updatedAt)
+          @entry, @size, @fileCount, @currentVersion, @storage, @createdAt, @updatedAt)
 `);
 const stmtUpdateGame = db.prepare(`
   UPDATE games SET name = @name, description = @description, cover = @cover, tags = @tags,
                    userId = @userId, author = @author, plays = @plays, entry = @entry,
                    size = @size, fileCount = @fileCount, currentVersion = @currentVersion,
-                   updatedAt = @updatedAt
+                   storage = @storage, updatedAt = @updatedAt
   WHERE id = @id
 `);
 const stmtDeleteGame = db.prepare('DELETE FROM games WHERE id = ?');
 const stmtBumpPlays = db.prepare('UPDATE games SET plays = plays + 1 WHERE id = ?');
 const stmtInsertVersion = db.prepare(`
-  INSERT INTO game_versions (gameId, version, entry, dir, file, size, fileCount, createdAt)
-  VALUES (@gameId, @version, @entry, @dir, @file, @size, @fileCount, @createdAt)
+  INSERT INTO game_versions (gameId, version, entry, dir, file, size, fileCount,
+                            storage, manifest, zipKey, createdAt)
+  VALUES (@gameId, @version, @entry, @dir, @file, @size, @fileCount,
+          @storage, @manifest, @zipKey, @createdAt)
   ON CONFLICT (gameId, version) DO UPDATE SET
     entry = excluded.entry, dir = excluded.dir, file = excluded.file,
-    size = excluded.size, fileCount = excluded.fileCount
+    size = excluded.size, fileCount = excluded.fileCount,
+    storage = excluded.storage, manifest = excluded.manifest, zipKey = excluded.zipKey
 `);
 
 const stmtStarCount = db.prepare('SELECT COUNT(*) AS c FROM stars WHERE gameId = ?');
@@ -580,6 +608,7 @@ function gameRowParams(project) {
     size: project.size || 0,
     fileCount: project.fileCount || 0,
     currentVersion: project.currentVersion || 1,
+    storage: project.storage || 'local',
     createdAt: project.createdAt || new Date().toISOString(),
     updatedAt: project.updatedAt || new Date().toISOString()
   };
@@ -614,6 +643,9 @@ function saveVersion(gameId, version) {
     file: version.file || '',
     size: version.size || 0,
     fileCount: version.fileCount || 0,
+    storage: version.storage || 'local',
+    manifest: version.manifest || '',
+    zipKey: version.zipKey || '',
     createdAt: version.createdAt || new Date().toISOString()
   });
 }
@@ -1021,6 +1053,8 @@ function versionSingleFile(version) {
 
 function versionExists(project, version) {
   if (!version) return false;
+  // 云端版本以 manifest 为准，不再看本地目录
+  if (versionInCloud(version)) return !!version.manifest;
   if (project.type === 'single') return !!version.file && fs.existsSync(versionSingleFile(version));
   const dir = versionRoot(project, version);
   return !!dir && fs.existsSync(dir);
@@ -1049,6 +1083,7 @@ function projectView(g, extra) {
     fileCount: g.fileCount,
     entry: g.entry,
     hasPreview,
+    storage: g.storage || 'local',
     starCount: Number(opts.starCount) || 0,
     commentCount: Number(opts.commentCount) || 0,
     starred: !!opts.starred,
@@ -1208,6 +1243,127 @@ function buildTree(dir, relBase, budget) {
   return dirs.concat(files);
 }
 
+// ---------- 云端（S3 兼容）存储 helpers ----------
+function versionInCloud(version) {
+  return !!version && version.storage === 's3';
+}
+
+function parseManifest(version) {
+  if (!version || !version.manifest) return [];
+  try {
+    const arr = JSON.parse(version.manifest);
+    return Array.isArray(arr) ? arr.filter((f) => f && f.path) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+// 用 manifest 还原 buildTree 的嵌套结构，前端不用改
+function buildTreeFromManifest(manifest) {
+  const root = { children: new Map() };
+  const LIMIT = 3000;
+  let count = 0;
+
+  for (const f of manifest) {
+    if (count >= LIMIT) break;
+    const parts = String(f.path).split('/').filter(Boolean);
+    if (!parts.length) continue;
+    let node = root;
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      const name = parts[i];
+      if (!node.children.has(name)) {
+        node.children.set(name, { dir: true, name, path: parts.slice(0, i + 1).join('/'), children: new Map() });
+      }
+      node = node.children.get(name);
+    }
+    const fileName = parts[parts.length - 1];
+    node.children.set(fileName, {
+      dir: false,
+      name: fileName,
+      path: f.path,
+      size: Number(f.size) || 0
+    });
+    count += 1;
+  }
+
+  const toArray = (node) => {
+    const dirs = [];
+    const files = [];
+    for (const child of node.children.values()) {
+      if (child.dir) {
+        dirs.push({
+          name: child.name,
+          path: child.path,
+          type: 'dir',
+          children: toArray(child)
+        });
+      } else {
+        files.push({ name: child.name, path: child.path, type: 'file', size: child.size });
+      }
+    }
+    dirs.sort((a, b) => a.name.localeCompare(b.name));
+    files.sort((a, b) => a.name.localeCompare(b.name));
+    return dirs.concat(files);
+  };
+  return toArray(root);
+}
+
+// 云端读取单文件文本
+async function readCloudText(project, version, relPath, maxBytes) {
+  const rel = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!rel || rel.split('/').some((seg) => seg === '..')) {
+    throw Object.assign(new Error('非法路径'), { status: 400 });
+  }
+  const key = objectStorage.fileKey(project.id, version.version, rel);
+  const info = await objectStorage.head(key);
+  if (!info.exists) return null;
+  if (maxBytes && info.size > maxBytes) {
+    return { tooLarge: true, size: info.size, key };
+  }
+  const { buffer } = await objectStorage.getBuffer(key);
+  return { text: buffer.toString('utf8'), size: buffer.length, key, contentType: info.contentType };
+}
+
+// 把临时目录推到对象存储，并返回版本所需的字段
+async function pushDirToCloud(gameId, versionNumber, absDir) {
+  const prefix = objectStorage.prefixOfVersionDir(gameId, versionNumber);
+  const result = await objectStorage.putDirectory(prefix, absDir);
+  return {
+    dir: prefix,
+    storage: 's3',
+    manifest: JSON.stringify(result.manifest),
+    size: result.size,
+    fileCount: result.fileCount
+  };
+}
+
+// 单文件项目推到对象存储（统一成 v<n>/index.html）
+async function pushSingleToCloud(gameId, versionNumber, absFile) {
+  const prefix = objectStorage.prefixOfVersionDir(gameId, versionNumber);
+  const body = fs.readFileSync(absFile);
+  await objectStorage.putBuffer(`${prefix}/index.html`, body, {
+    contentType: 'text/html; charset=utf-8',
+    cacheControl: 'public, max-age=300'
+  });
+  return {
+    dir: prefix,
+    storage: 's3',
+    manifest: JSON.stringify([{ path: 'index.html', size: body.length }]),
+    size: body.length,
+    fileCount: 1
+  };
+}
+
+// 更新版本元信息里的 manifest / 体积（文件编辑后用）
+function refreshVersionStats(version, manifest) {
+  version.manifest = JSON.stringify(manifest);
+  version.size = manifest.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  version.fileCount = manifest.length;
+  if (!manifest.some((f) => f.path === version.entry)) {
+    version.entry = (manifest.find((f) => /\.html?$/i.test(f.path)) || manifest[0] || {}).path || '';
+  }
+}
+
 function projectTree(project, version) {
   if (!version) return [];
   if (project.type === 'single') {
@@ -1220,6 +1376,9 @@ function projectTree(project, version) {
         virtual: true
       }
     ];
+  }
+  if (versionInCloud(version)) {
+    return buildTreeFromManifest(parseManifest(version));
   }
   const dir = versionRoot(project, version);
   if (!dir || !fs.existsSync(dir)) return [];
@@ -1327,7 +1486,7 @@ function requireAuth(req, res, next) {
 }
 
 // ---------- 上传 ----------
-const storage = multer.diskStorage({
+const diskStorage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, TMP_DIR),
   filename: (req, file, cb) => {
     cb(null, 'up_' + Date.now() + '_' + crypto.randomBytes(4).toString('hex'));
@@ -1335,7 +1494,7 @@ const storage = multer.diskStorage({
 });
 
 const upload = multer({
-  storage,
+  storage: diskStorage,
   limits: { fileSize: MAX_UPLOAD_BYTES },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
@@ -1394,6 +1553,7 @@ app.get('/api/version', (req, res) => {
     name: 'Mini GameHub',
     version: APP_VERSION,
     playOrigin: PLAY_ORIGIN || '', // 空字符串表示与主站同源
+    storage: objectStorage.config(),
     openApi: {
       tokenPrefix: TOKEN_PREFIX,
       authHeader: 'Authorization: token <PAT>',
@@ -1935,21 +2095,66 @@ app.post('/api/upload', requireAuth, (req, res) => {
           project.versions.reduce((max, v) => Math.max(max, v.version), 0) + 1;
 
         let newVersion;
+        const nowIso = new Date().toISOString();
+
         if (isZipFile) {
-          const relDir = path.join(project.id, 'v' + nextVersion);
-          const destDir = path.join(UPLOAD_DIR, relDir);
-          const stats = await extractZipTo(tmpPath, destDir);
+          if (objectStorage.enabled) {
+            // 云端：解压到临时目录 → 逐个对象推送 → 原始 zip 也存一份 → 清临时目录
+            const tmpDir = path.join(TMP_DIR, 'unz_' + crypto.randomBytes(6).toString('hex'));
+            const stats = await extractZipTo(tmpPath, tmpDir);
+            const entry = detectEntry(tmpDir);
+            const pushed = await pushDirToCloud(project.id, nextVersion, tmpDir);
+            const zKey = objectStorage.zipKey(project.id, nextVersion);
+            try {
+              await objectStorage.putBuffer(zKey, fs.readFileSync(tmpPath), {
+                contentType: 'application/zip',
+                cacheControl: 'private, max-age=0'
+              });
+            } catch (e) {
+              console.error('[upload] zip 原件上传失败（不影响预览）:', e.message);
+            }
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+
+            newVersion = normalizeVersion({
+              version: nextVersion,
+              dir: pushed.dir,
+              storage: 's3',
+              manifest: pushed.manifest,
+              zipKey: zKey,
+              entry,
+              size: pushed.size,
+              fileCount: pushed.fileCount || stats.fileCount,
+              createdAt: nowIso
+            });
+          } else {
+            const relDir = path.join(project.id, 'v' + nextVersion);
+            const destDir = path.join(UPLOAD_DIR, relDir);
+            const stats = await extractZipTo(tmpPath, destDir);
+            newVersion = normalizeVersion({
+              version: nextVersion,
+              dir: relDir,
+              storage: 'local',
+              entry: detectEntry(destDir),
+              size: req.file.size,
+              fileCount: stats.fileCount,
+              createdAt: nowIso
+            });
+          }
+        } else if (objectStorage.enabled) {
+          // 云端单文件：统一放到 v<n>/index.html
+          const pushed = await pushSingleToCloud(project.id, nextVersion, tmpPath);
           newVersion = normalizeVersion({
             version: nextVersion,
-            dir: relDir,
-            entry: detectEntry(destDir),
-            size: req.file.size,
-            fileCount: stats.fileCount,
-            createdAt: new Date().toISOString()
+            dir: pushed.dir,
+            storage: 's3',
+            manifest: pushed.manifest,
+            size: pushed.size,
+            fileCount: 1,
+            entry: 'index.html',
+            createdAt: nowIso
           });
         } else {
-          let fileName =
-            Date.now() + '-v' + nextVersion + '.html';
+          let fileName = Date.now() + '-v' + nextVersion + '.html';
           while (fs.existsSync(path.join(UPLOAD_DIR, fileName))) {
             fileName = Date.now() + '-' + crypto.randomBytes(3).toString('hex') + '.html';
           }
@@ -1957,10 +2162,11 @@ app.post('/api/upload', requireAuth, (req, res) => {
           newVersion = normalizeVersion({
             version: nextVersion,
             file: fileName,
+            storage: 'local',
             entry: '',
             size: req.file.size,
             fileCount: 1,
-            createdAt: new Date().toISOString()
+            createdAt: nowIso
           });
         }
 
@@ -2013,7 +2219,55 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
       let project;
 
-      if (isZipFile) {
+      const createdAtIso = new Date().toISOString();
+
+      if (isZipFile && objectStorage.enabled) {
+        // 云端建项目：临时解压 → 推送 games/<id>/v1/** → 存原始 zip
+        const tmpDir = path.join(TMP_DIR, 'unz_' + crypto.randomBytes(6).toString('hex'));
+        const stats = await extractZipTo(tmpPath, tmpDir);
+        const entry = detectEntry(tmpDir);
+        const pushed = await pushDirToCloud(id, 1, tmpDir);
+        const zKey = objectStorage.zipKey(id, 1);
+        try {
+          await objectStorage.putBuffer(zKey, fs.readFileSync(tmpPath), {
+            contentType: 'application/zip',
+            cacheControl: 'private, max-age=0'
+          });
+        } catch (e) {
+          console.error('[upload] zip 原件上传失败（不影响预览）:', e.message);
+        }
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+
+        project = normalizeProject({
+          id,
+          type: 'zip',
+          isZip: true,
+          storage: 's3',
+          name: baseName,
+          description: (req.body.description || '').trim(),
+          cover: (req.body.cover || '').trim(),
+          tags: parseTags(req.body.tags),
+          plays: 0,
+          author: req.user.username,
+          userId: req.user.id,
+          versions: [
+            {
+              version: 1,
+              dir: pushed.dir,
+              storage: 's3',
+              manifest: pushed.manifest,
+              zipKey: zKey,
+              entry,
+              size: pushed.size,
+              fileCount: pushed.fileCount || stats.fileCount,
+              createdAt: createdAtIso
+            }
+          ],
+          currentVersion: 1,
+          createdAt: createdAtIso,
+          updatedAt: createdAtIso
+        });
+      } else if (isZipFile) {
         const relDir = path.join(id, 'v1');
         const destDir = path.join(UPLOAD_DIR, relDir);
         const stats = await extractZipTo(tmpPath, destDir);
@@ -2023,6 +2277,7 @@ app.post('/api/upload', requireAuth, (req, res) => {
           id,
           type: 'zip',
           isZip: true,
+          storage: 'local',
           name: baseName,
           description: (req.body.description || '').trim(),
           cover: (req.body.cover || '').trim(),
@@ -2034,15 +2289,46 @@ app.post('/api/upload', requireAuth, (req, res) => {
             {
               version: 1,
               dir: relDir,
+              storage: 'local',
               entry,
               size: req.file.size,
               fileCount: stats.fileCount,
-              createdAt: new Date().toISOString()
+              createdAt: createdAtIso
             }
           ],
           currentVersion: 1,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString()
+          createdAt: createdAtIso,
+          updatedAt: createdAtIso
+        });
+      } else if (objectStorage.enabled) {
+        const pushed = await pushSingleToCloud(id, 1, tmpPath);
+        project = normalizeProject({
+          id,
+          type: 'single',
+          isZip: false,
+          storage: 's3',
+          name: baseName,
+          description: (req.body.description || '').trim(),
+          cover: (req.body.cover || '').trim(),
+          tags: parseTags(req.body.tags),
+          plays: 0,
+          author: req.user.username,
+          userId: req.user.id,
+          versions: [
+            {
+              version: 1,
+              dir: pushed.dir,
+              storage: 's3',
+              manifest: pushed.manifest,
+              entry: 'index.html',
+              size: pushed.size,
+              fileCount: 1,
+              createdAt: createdAtIso
+            }
+          ],
+          currentVersion: 1,
+          createdAt: createdAtIso,
+          updatedAt: createdAtIso
         });
       } else {
         let fileName = Date.now() + '.html';
@@ -2212,7 +2498,14 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
       throw err;
     }
 
-    const written = writeGeneratedProject(files);
+    let written = writeGeneratedProject(files);
+    let cloudFields = null;
+    if (objectStorage.enabled) {
+      // 先在临时目录里生成，然后整批推到对象存储，最后删掉本地副本
+      cloudFields = await pushDirToCloud(written.id, 1, path.join(UPLOAD_DIR, written.relDir));
+      rmrf(path.join(UPLOAD_DIR, written.id));
+      written = Object.assign({}, written, { dir: cloudFields.dir });
+    }
     const now = new Date().toISOString();
 
     const name =
@@ -2231,6 +2524,7 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
       id: written.id,
       type: 'zip',
       isZip: true,
+      storage: cloudFields ? 's3' : 'local',
       name,
       description:
         (parsed.description || '').slice(0, 200) ||
@@ -2243,10 +2537,12 @@ app.post('/api/ai/generate', requireAuth, async (req, res) => {
       versions: [
         {
           version: 1,
-          dir: written.relDir,
+          dir: cloudFields ? cloudFields.dir : written.relDir,
+          storage: cloudFields ? 's3' : 'local',
+          manifest: cloudFields ? cloudFields.manifest : '',
           entry: written.entry,
-          size: written.size,
-          fileCount: written.fileCount,
+          size: cloudFields ? cloudFields.size : written.size,
+          fileCount: cloudFields ? cloudFields.fileCount : written.fileCount,
           createdAt: now
         }
       ],
@@ -2631,7 +2927,7 @@ app.get('/api/games/:id/tree', (req, res) => {
 });
 
 // 文件内容（支持 ?v=）
-app.get('/api/games/:id/blob', (req, res) => {
+app.get('/api/games/:id/blob', async (req, res) => {
   const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
@@ -2643,6 +2939,24 @@ app.get('/api/games/:id/blob', (req, res) => {
   if (isJunkPath(relPath)) return res.status(400).json({ ok: false, error: '非法路径' });
 
   try {
+    if (versionInCloud(version)) {
+      const rel = project.type === 'single' ? 'index.html' : relPath;
+      const got = await readCloudText(project, version, rel, 0);
+      if (!got) return res.status(404).json({ ok: false, error: '文件不存在' });
+      const buf = Buffer.from(got.text, 'utf8');
+      if (isBinaryBuffer(buf)) {
+        return res.json({
+          ok: true, path: rel, version: version.version, binary: true,
+          size: got.size, error: '二进制文件，无法以文本显示'
+        });
+      }
+      return res.json({
+        ok: true, path: rel, version: version.version, binary: false,
+        size: got.size, truncated: got.size > MAX_BLOB_BYTES,
+        content: got.text.slice(0, MAX_BLOB_BYTES), storage: 's3'
+      });
+    }
+
     let abs;
     if (project.type === 'single') {
       if (relPath !== 'index.html') {
@@ -2691,7 +3005,7 @@ app.get('/api/games/:id/blob', (req, res) => {
 });
 
 // README（支持 ?v=）
-app.get('/api/games/:id/readme', (req, res) => {
+app.get('/api/games/:id/readme', async (req, res) => {
   const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
@@ -2709,7 +3023,17 @@ app.get('/api/games/:id/readme', (req, res) => {
   }
 
   try {
-    const readme = findReadme(project, version);
+    let readme;
+    if (versionInCloud(version)) {
+      const names = ['README.md', 'readme.md', 'Readme.md', 'README.MD'];
+      const manifest = parseManifest(version);
+      const hit = names.find((n) => manifest.some((f) => f.path === n));
+      readme = hit
+        ? { path: hit, content: (await readCloudText(project, version, hit, 0)).text }
+        : null;
+    } else {
+      readme = findReadme(project, version);
+    }
     if (!readme) return res.json({ ok: true, exists: false, version: version.version, html: '' });
     res.json({
       ok: true,
@@ -2724,6 +3048,72 @@ app.get('/api/games/:id/readme', (req, res) => {
   }
 });
 
+// 云端下载：单文件直接回流对象；zip 项目优先回流原始压缩包，没有就按 manifest 现场打包
+async function downloadFromCloud(project, version, req, res) {
+  const filenameBase = project.name + '-v' + version.version;
+  try {
+    if (project.type === 'single') {
+      const key = objectStorage.fileKey(project.id, version.version, 'index.html');
+      const info = await objectStorage.head(key);
+      if (!info.exists) {
+        return res.status(404).json({ ok: false, error: '文件不存在' });
+      }
+      const got = await objectStorage.getStream(key);
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename*=UTF-8''${encodeURIComponent(filenameBase + '.html')}`
+      );
+      if (got.contentLength) res.setHeader('Content-Length', got.contentLength);
+      return got.stream.pipe(res);
+    }
+
+    // 有原始 zip 就直接回流，省一次打包
+    if (version.zipKey) {
+      const info = await objectStorage.head(version.zipKey);
+      if (info.exists) {
+        const got = await objectStorage.getStream(version.zipKey);
+        res.setHeader('Content-Type', 'application/zip');
+        res.setHeader(
+          'Content-Disposition',
+          `attachment; filename*=UTF-8''${encodeURIComponent(filenameBase + '.zip')}`
+        );
+        if (got.contentLength) res.setHeader('Content-Length', got.contentLength);
+        res.setHeader('X-Source-Object', version.zipKey);
+        return got.stream.pipe(res);
+      }
+    }
+
+    // 兜底：按 manifest 从对象存储逐个拉回来现场打包
+    const manifest = parseManifest(version);
+    if (!manifest.length) {
+      return res.status(404).json({ ok: false, error: '版本文件已丢失' });
+    }
+    const zip = new AdmZip();
+    for (const f of manifest) {
+      // eslint-disable-next-line no-await-in-loop
+      const { buffer } = await objectStorage.getBuffer(
+        objectStorage.fileKey(project.id, version.version, f.path)
+      );
+      zip.addFile(f.path, buffer);
+    }
+    const out = zip.toBuffer();
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename*=UTF-8''${encodeURIComponent(filenameBase + '.zip')}`
+    );
+    res.setHeader('Content-Length', out.length);
+    res.setHeader('X-Source-Object', 'repacked');
+    res.send(out);
+  } catch (e) {
+    console.error('[download:cloud] 失败:', e.message);
+    if (!res.headersSent) {
+      res.status(500).json({ ok: false, error: '云端下载失败：' + e.message });
+    }
+  }
+}
+
 // 下载指定版本的源码（adm-zip 动态打包）
 app.get('/api/games/:id/download', (req, res) => {
   const project = getGame(req.params.id);
@@ -2733,6 +3123,10 @@ app.get('/api/games/:id/download', (req, res) => {
   if (!version) return res.status(404).json({ ok: false, error: '版本不存在' });
 
   try {
+    if (versionInCloud(version)) {
+      return downloadFromCloud(project, version, req, res);
+    }
+
     if (project.type === 'single') {
       const abs = versionSingleFile(version);
       if (!abs || !fs.existsSync(abs)) {
@@ -2779,7 +3173,14 @@ app.delete('/api/games/:id', requireAuth, (req, res) => {
   deleteGame(project.id);
 
   try {
-    if (project.type === 'zip') {
+    const hasCloud = (project.versions || []).some((v) => versionInCloud(v));
+    if (hasCloud && objectStorage.enabled) {
+      // 对象存储里整个 games/<id>/ 一起清掉（含所有版本与 zip 原件）
+      objectStorage
+        .removeGame(project.id)
+        .catch((e) => console.error('[delete:s3] 清理对象失败:', e.message));
+    }
+    if (project.type === 'zip' && !hasCloud) {
       rmrf(path.join(UPLOAD_DIR, project.id));
     } else {
       project.versions.forEach((v) => {
@@ -2911,6 +3312,76 @@ function refreshVersionMeta(project, version) {
   }
 }
 
+// 云端文件编辑：直接改对象 + 同步 manifest，和本地分支返回一致的字段
+async function cloudEdit(req, res, project, version, action, relPath, content) {
+  const manifest = parseManifest(version);
+  const idx = manifest.findIndex((f) => f.path === relPath);
+  const key = objectStorage.fileKey(project.id, version.version, relPath);
+  const bytes = Buffer.byteLength(content || '', 'utf8');
+
+  try {
+    if (action === 'put') {
+      if (idx < 0) {
+        return res.status(404).json({ ok: false, error: '文件不存在，想新建请用新建文件' });
+      }
+      await objectStorage.putBuffer(key, Buffer.from(content, 'utf8'), {
+        contentType: objectStorage.contentTypeOf(relPath),
+        cacheControl: 'public, max-age=60'
+      });
+      manifest[idx].size = bytes;
+    } else if (action === 'create') {
+      if (idx >= 0) {
+        return res.status(409).json({ ok: false, error: '同名文件已存在' });
+      }
+      await objectStorage.putBuffer(key, Buffer.alloc(0), {
+        contentType: objectStorage.contentTypeOf(relPath),
+        cacheControl: 'public, max-age=60'
+      });
+      manifest.push({ path: relPath, size: 0 });
+      manifest.sort((a, b) => a.path.localeCompare(b.path));
+    } else if (action === 'delete') {
+      if (idx < 0) {
+        return res.status(404).json({ ok: false, error: '文件不存在' });
+      }
+      await objectStorage.remove(key);
+      manifest.splice(idx, 1);
+    }
+
+    refreshVersionStats(version, manifest);
+    if (version.version === project.currentVersion) {
+      project.entry = version.entry;
+      project.fileCount = version.fileCount;
+      project.size = version.size;
+    }
+    project.updatedAt = new Date().toISOString();
+    saveGame(project);
+
+    if (action === 'delete') {
+      return res.json({
+        ok: true,
+        deleted: relPath,
+        version: version.version,
+        entry: version.entry || '',
+        storage: 's3'
+      });
+    }
+    return res.json({
+      ok: true,
+      path: relPath,
+      version: version.version,
+      bytes: action === 'create' ? 0 : bytes,
+      entry: version.entry || '',
+      savedAt: action === 'put' ? project.updatedAt : undefined,
+      storage: 's3'
+    });
+  } catch (e) {
+    console.error('[file:' + action + ':s3] 失败:', e.message);
+    if (!res.headersSent) {
+      res.status(e.status || 500).json({ ok: false, error: e.message || '操作失败' });
+    }
+  }
+}
+
 // PUT：保存文件内容（文件必须已存在）
 app.put('/api/games/:id/file', requireAuth, (req, res) => {
   const target = editableTarget(req, res);
@@ -2925,6 +3396,10 @@ app.put('/api/games/:id/file', requireAuth, (req, res) => {
   }
   if (Buffer.byteLength(req.body.content, 'utf8') > MAX_EDIT_BYTES) {
     return res.status(400).json({ ok: false, error: '文件内容超过 2MB 限制' });
+  }
+
+  if (versionInCloud(version)) {
+    return cloudEdit(req, res, project, version, 'put', normalized.path, req.body.content);
   }
 
   try {
@@ -2961,6 +3436,10 @@ app.post('/api/games/:id/file', requireAuth, (req, res) => {
   const normalized = normalizeEditPath(req.body.path);
   if (normalized.error) return res.status(400).json({ ok: false, error: normalized.error });
 
+  if (versionInCloud(version)) {
+    return cloudEdit(req, res, project, version, 'create', normalized.path, '');
+  }
+
   try {
     const abs = editableAbsPath(project, version, normalized.path);
     if (fs.existsSync(abs)) {
@@ -2994,6 +3473,10 @@ app.delete('/api/games/:id/file', requireAuth, (req, res) => {
   const rawPath = req.body ? req.body.path : req.query.path;
   const normalized = normalizeEditPath(rawPath);
   if (normalized.error) return res.status(400).json({ ok: false, error: normalized.error });
+
+  if (versionInCloud(version)) {
+    return cloudEdit(req, res, project, version, 'delete', normalized.path, '');
+  }
 
   try {
     const abs = editableAbsPath(project, version, normalized.path);
@@ -3076,7 +3559,7 @@ app.use('/play', (req, res, next) => {
   next();
 });
 
-app.use('/play', (req, res) => {
+app.use('/play', async (req, res) => {
   const raw = decodeURIComponent(req.path || '/');
   const segments = raw.split('/').filter(Boolean);
   if (!segments.length) return res.status(404).send('项目不存在');
@@ -3105,6 +3588,38 @@ app.use('/play', (req, res) => {
       console.error('[play] 写回游玩次数失败:', e.message);
     }
   };
+
+  // ---------- 云端版本：直接 302 到对象存储 / CDN ----------
+  if (versionInCloud(version)) {
+    const rel = rest.join('/');
+    if (!rel && !raw.endsWith('/')) {
+      const prefix = '/play/' + encodeURIComponent(id) +
+        (versionFromPath ? '/v/' + version.version : '') + '/';
+      return res.redirect(301, prefix);
+    }
+    if (project.type === 'single' && rel && rel !== 'index.html') {
+      return res.status(404).send('文件不存在');
+    }
+    const target = rel || version.entry || 'index.html';
+    if (target.split('/').some((seg) => seg === '..')) {
+      return res.status(400).send('非法路径');
+    }
+    const key = objectStorage.fileKey(project.id, version.version, target);
+    try {
+      const info = await objectStorage.head(key);
+      if (!info.exists) return res.status(404).send('文件不存在');
+      if (!rel && !versionFromPath) bump();
+      // 公共读 / CDN 域名直接 302；私有桶则给一个有时效的签名地址
+      const url = objectStorage.config().publicBase
+        ? objectStorage.publicUrl(key)
+        : await objectStorage.signedUrl(key);
+      res.setHeader('Cache-Control', 'no-store'); // 代码随时可能改，别让浏览器缓存跳转
+      return res.redirect(302, url);
+    } catch (e) {
+      console.error('[play:s3] 失败:', e.message);
+      return res.status(502).send('对象存储不可用');
+    }
+  }
 
   // 单文件项目
   if (project.type === 'single') {
@@ -3165,6 +3680,20 @@ app.use((err, req, res, next) => {
   });
 });
 
+// 存储配置自检：s3 模式下缺 key 直接启动失败，别等第一个用户上传才炸
+try {
+  objectStorage.assertReady();
+} catch (e) {
+  console.error('[storage] 配置错误:', e.message);
+  process.exit(1);
+}
+
 app.listen(PORT, () => {
+  const st = objectStorage.config();
   console.log(`Mini GameHub v${APP_VERSION} 已启动: http://localhost:${PORT}`);
+  console.log(
+    st.driver === 's3'
+      ? `[storage] s3 · bucket=${st.bucket} · endpoint=${st.endpoint}${st.publicBase ? ' · cdn=' + st.publicBase : ''}`
+      : '[storage] local · uploads/'
+  );
 });
