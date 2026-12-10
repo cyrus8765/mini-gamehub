@@ -717,3 +717,99 @@ button.primary:disabled { opacity: .6; cursor: not-allowed; }
   .search-bar { flex-wrap: wrap; }
   .sort-select { width: 100%; }
 }
+
+/* ---------- PWA 安装按钮 ---------- */
+.install-btn {
+  margin-left: auto;
+  background: #3370ff;
+  border-color: #3370ff;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.install-btn:hover { background: #2860e1; border-color: #2860e1; color: #fff; }
+
+/* ---------- 移动端（< 768px）整体压缩：文件树与代码编辑器上下排列 ---------- */
+@media (max-width: 767px) {
+  body { padding: 0 12px 48px; font-size: 14px; }
+
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 0;
+    position: static;      /* 小屏不吸顶，给内容留高度 */
+  }
+  .brand { font-size: 16px; }
+  .nav { gap: 8px; font-size: 12px; }
+  .nav-link { font-size: 12px; }
+  .install-btn { margin-left: 0; padding: 5px 10px; }
+
+  h1 { font-size: 20px; }
+  .sub { font-size: 12px; margin-bottom: 14px; }
+
+  .card { padding: 14px; border-radius: 10px; }
+  .section-head h2 { font-size: 15px; }
+
+  /* 文件树 + README：单列上下排列，树限高可滚动 */
+  .repo-layout {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .panel-body { max-height: 260px; }
+  .panel-head { padding: 8px 12px; font-size: 13px; }
+
+  /* 在线编辑器：整块占满，编辑区矮一点，按钮换行 */
+  .editor-card { margin-top: 14px; }
+  .editor-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .editor-path { font-size: 12px; word-break: break-all; }
+  .editor-btns { width: 100%; justify-content: flex-end; }
+  .editor-host textarea { min-height: 300px; font-size: 12px; padding: 10px; }
+  .editor-host .CodeMirror {
+    height: 320px !important;
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  /* 仓库页头部操作区换行，按钮等宽排列 */
+  .repo-actions { gap: 8px; }
+  .repo-actions .btn,
+  .repo-actions .star-btn { flex: 1 1 calc(50% - 4px); justify-content: center; }
+  .repo-title { font-size: 20px; word-break: break-all; }
+  .repo-meta { font-size: 12px; gap: 8px; }
+
+  /* 代码浏览页 */
+  .code-panel pre { padding: 12px; font-size: 12px; max-height: 70vh; }
+
+  /* 探索区 */
+  .trend-row { gap: 10px; }
+  .trend-row .trend-card { flex: 0 0 170px; }
+  .search-bar { flex-wrap: wrap; }
+  .search-bar input[type="search"] { height: 38px; }
+  .sort-select { width: 100%; height: 38px; }
+  .tag-cloud { gap: 6px; }
+
+  /* 列表卡片与评论 */
+  .grid { grid-template-columns: 1fr; }
+  .comment-form textarea { min-height: 72px; }
+  .comment-item { gap: 8px; }
+
+  /* 用户主页 */
+  .user-head { flex-wrap: wrap; gap: 12px; }
+  .user-avatar { width: 56px; height: 56px; flex-basis: 56px; font-size: 24px; }
+  .user-name { font-size: 18px; }
+  .user-stats { gap: 12px; font-size: 12px; }
+  .user-actions { width: 100%; padding-top: 0; }
+  .follow-btn { width: 100%; }
+}
+
+/* 超小屏（< 400px）：按钮铺满，避免挤压 */
+@media (max-width: 399px) {
+  .repo-actions .btn,
+  .repo-actions .star-btn { flex: 1 1 100%; }
+  .nav { width: 100%; }
+}

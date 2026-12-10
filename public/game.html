@@ -44,6 +44,47 @@
     }
     .version-bar select:focus { border-color: #3370ff; }
     .version-note { font-size: 12px; color: #9aa1ab; }
+
+    /* 站内沙箱试玩 */
+    .play-card { margin-bottom: 18px; padding: 0; overflow: hidden; }
+    .play-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-bottom: 1px solid #eef0f2;
+      font-size: 13px;
+      color: #4e5969;
+    }
+    .play-title { font-weight: 600; color: #1f2329; }
+    .play-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+    .play-frame {
+      display: block;
+      width: 100%;
+      height: 62vh;
+      min-height: 360px;
+      border: 0;
+      background: #fff;
+    }
+    .play-note {
+      padding: 8px 14px 10px;
+      font-size: 12px;
+      color: #9aa1ab;
+      border-top: 1px solid #f2f3f5;
+      line-height: 1.7;
+    }
+    .play-note code {
+      background: #f2f3f5;
+      border-radius: 4px;
+      padding: 1px 4px;
+      font-size: 11px;
+    }
+
+    @media (max-width: 767px) {
+      .play-frame { height: 52vh; min-height: 300px; }
+      .play-head { flex-wrap: wrap; }
+    }
   </style>
 </head>
 <body>
@@ -80,9 +121,34 @@
           <span class="star-count" id="starCount">0</span>
         </button>
         <a class="btn btn-primary" id="runBtn" href="#" target="_blank" rel="noopener">在线运行</a>
+        <button class="btn" type="button" id="playInlineBtn" style="display:none">站内试玩</button>
         <a class="btn" id="downloadBtn" href="#">下载源码 .zip</a>
         <a class="btn" id="newVersionBtn" href="#" style="display:none">发布新版本</a>
         <button class="btn" type="button" id="copyLinkBtn">复制链接</button>
+      </div>
+    </div>
+
+    <!-- 站内沙箱试玩：iframe 强制 sandbox，配置独立播放域名时走绝对地址 -->
+    <div class="card play-card" id="playCard" style="display:none">
+      <div class="play-head">
+        <span class="play-title">站内试玩 · 沙箱隔离</span>
+        <span class="play-btns">
+          <button class="btn btn-mini" type="button" id="reloadPlayBtn">刷新</button>
+          <a class="btn btn-mini" id="openPlayBtn" href="#" target="_blank" rel="noopener noreferrer">新窗口打开</a>
+          <button class="btn btn-mini" type="button" id="closePlayBtn">收起</button>
+        </span>
+      </div>
+      <iframe
+        id="playFrame"
+        class="play-frame"
+        title="游戏预览（沙箱）"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+        referrerpolicy="no-referrer"
+        allow="autoplay; fullscreen; gamepad"
+        loading="lazy"
+      ></iframe>
+      <div class="play-note" id="playNote">
+        游戏运行在 <code>sandbox</code> iframe 中，脚本无法操作主站页面；配置独立播放域名后可做到物理隔离。
       </div>
     </div>
 
@@ -234,6 +300,45 @@
       const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now();
       btn.href = url;
       return url;
+    }
+
+    // ---------- 站内沙箱试玩 ----------
+    // 后端可用 PLAY_ORIGIN 把 /play 指到独立域名，这里自动拼绝对地址
+    let playOrigin = '';
+
+    async function loadPlayOrigin() {
+      try {
+        const res = await fetch('/api/version');
+        const data = await res.json();
+        playOrigin = (data && data.playOrigin) || '';
+      } catch (e) {
+        playOrigin = '';
+      }
+    }
+
+    // 当前版本的播放地址：默认相对路径，配置了播放域名则改绝对地址
+    function buildPreviewUrl(withBust) {
+      const btn = document.getElementById('runBtn');
+      const base = btn.dataset.base || '';
+      if (!base) return '';
+      let url = playOrigin ? playOrigin + base : base;
+      if (withBust) url += (url.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now();
+      return url;
+    }
+
+    const playCard = document.getElementById('playCard');
+    const playFrame = document.getElementById('playFrame');
+    const openPlayBtn = document.getElementById('openPlayBtn');
+
+    function loadInlinePreview() {
+      const url = buildPreviewUrl(true);
+      if (!url) return;
+      playFrame.src = url;
+      openPlayBtn.href = url;
+      document.getElementById('playNote').textContent =
+        playOrigin
+          ? '游戏来自独立播放域名 ' + playOrigin + '，与主站不同源，Cookie / localStorage 完全隔离。'
+          : '游戏运行在 sandbox iframe 中，脚本无法操作主站页面；配置独立播放域名后可做到物理隔离。';
     }
 
     function blobHref(filePath) {
@@ -417,16 +522,23 @@
       // 运行按钮：当前版本走 /play/<id>/，历史版本走 /play/<id>/v/<n>/
       const runBtn = document.getElementById('runBtn');
       const isCurrent = !activeVersion || Number(activeVersion) === game.currentVersion;
+      const inlineBtn = document.getElementById('playInlineBtn');
       if (!game.hasPreview) {
         runBtn.removeAttribute('href');
         runBtn.removeAttribute('data-base');
         runBtn.setAttribute('disabled', 'disabled');
         runBtn.textContent = '无可运行入口';
+        inlineBtn.style.display = 'none';
       } else if (isCurrent) {
         setRunBase('/play/' + encodeURIComponent(projectId) + '/');
       } else {
         setRunBase('/play/' + encodeURIComponent(projectId) + '/v/' +
           encodeURIComponent(activeVersion) + '/');
+      }
+
+      if (game.hasPreview) {
+        inlineBtn.style.display = 'inline-flex';
+        if (playCard.style.display !== 'none') loadInlinePreview();
       }
 
       try {
@@ -453,6 +565,21 @@
     // 在线运行：a 标签正常新窗口打开，这里只把缓存参数挂上去
     document.getElementById('runBtn').addEventListener('click', function () {
       openPreviewWithCacheBust();
+    });
+
+    // 站内试玩：展开沙箱 iframe
+    document.getElementById('playInlineBtn').addEventListener('click', function () {
+      if (!document.getElementById('runBtn').dataset.base) return;
+      playCard.style.display = 'block';
+      loadInlinePreview();
+      playCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+    document.getElementById('reloadPlayBtn').addEventListener('click', function () {
+      loadInlinePreview();
+    });
+    document.getElementById('closePlayBtn').addEventListener('click', function () {
+      playFrame.src = 'about:blank';
+      playCard.style.display = 'none';
     });
 
     // ---------- Star ----------
@@ -1006,6 +1133,7 @@
     (async function init() {
       me = await loadMe();
       renderNav(navEl, me);
+      await loadPlayOrigin(); // 先拿到播放域名，再渲染（合规的绝对地址）
       loadProject();
     })();
   </script>

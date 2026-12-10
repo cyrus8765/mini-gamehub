@@ -4,6 +4,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Mini GameHub · HTML5 小游戏发布平台</title>
+  <meta name="description" content="HTML5 小游戏与前端项目托管平台：上传 ZIP、浏览源码、在线运行。" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icons/favicon-32.png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="theme-color" content="#3370ff" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="GameHub" />
   <link rel="stylesheet" href="/app.css" />
   <style>
     .update-banner {
@@ -29,6 +38,7 @@
   <header class="topbar">
     <a class="brand" href="/">Mini GameHub</a>
     <div class="nav" id="nav"></div>
+    <button class="nav-btn install-btn" type="button" id="installBtn" style="display:none">安装应用</button>
   </header>
 
   <div class="wrap">
@@ -494,6 +504,62 @@
       loadTags();
       loadTrending();
     })();
+
+    // ---------- PWA ----------
+    // 注册 Service Worker：缓存外壳资源，断网也能打开首页
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker
+          .register('/service-worker.js', { scope: '/', updateViaCache: 'none' })
+          .then(function (reg) {
+            // 有新版本就静默更新，下次刷新生效
+            reg.addEventListener('updatefound', function () {
+              const worker = reg.installing;
+              if (!worker) return;
+              worker.addEventListener('statechange', function () {
+                if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+                  console.log('[pwa] 新版本已缓存，下次打开生效');
+                }
+              });
+            });
+          })
+          .catch(function (err) {
+            console.warn('[pwa] Service Worker 注册失败:', err.message);
+          });
+      });
+    }
+
+    // 安装到桌面：Chrome / Edge 走 beforeinstallprompt，iOS 给操作提示
+    let deferredPrompt = null;
+    const installBtn = document.getElementById('installBtn');
+
+    window.addEventListener('beforeinstallprompt', function (event) {
+      event.preventDefault();
+      deferredPrompt = event;
+      installBtn.style.display = 'inline-flex';
+    });
+
+    installBtn.addEventListener('click', async function () {
+      if (deferredPrompt) {
+        deferredPrompt.prompt();
+        const choice = await deferredPrompt.userChoice;
+        deferredPrompt = null;
+        installBtn.style.display = 'none';
+        if (choice && choice.outcome === 'accepted') setMsg('已添加到桌面', 'ok');
+        return;
+      }
+      // iOS Safari 没有安装接口，给出手动步骤
+      alert('iPhone / iPad：点底部分享按钮 → 「添加到主屏幕」。\nAndroid Chrome：菜单 → 「安装应用」或「添加到主屏幕」。');
+    });
+
+    window.addEventListener('appinstalled', function () {
+      installBtn.style.display = 'none';
+    });
+
+    // 已经是独立窗口（已安装）就隐藏按钮
+    if (window.matchMedia('(display-mode: standalone)').matches) {
+      installBtn.style.display = 'none';
+    }
   </script>
 </body>
 </html>
