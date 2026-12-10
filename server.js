@@ -223,6 +223,15 @@ CREATE INDEX IF NOT EXISTS idx_versions_game ON game_versions(gameId);
 CREATE INDEX IF NOT EXISTS idx_stars_game ON stars(gameId);
 CREATE INDEX IF NOT EXISTS idx_comments_game ON comments(gameId, createdAt);
 CREATE INDEX IF NOT EXISTS idx_games_user ON games(userId);
+
+CREATE TABLE IF NOT EXISTS follows (
+  followerId  TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  followingId TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  createdAt   TEXT NOT NULL,
+  PRIMARY KEY (followerId, followingId)
+);
+
+CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(followingId);
 `);
 
 // ---------- 行 → 对象 ----------
@@ -269,6 +278,25 @@ function gameFromRow(row, versionRows) {
     createdAt: row.createdAt,
     updatedAt: row.updatedAt
   });
+}
+
+// 批量行 → 项目对象：版本用一条 IN 查询捞齐，绝不按项目循环查库
+function rowsToGames(rows) {
+  if (!rows.length) return [];
+  const ids = rows.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+  const versionRows = db
+    .prepare(
+      `SELECT * FROM game_versions WHERE gameId IN (${placeholders}) ORDER BY version ASC`
+    )
+    .all(...ids);
+
+  const byGame = new Map();
+  for (const v of versionRows) {
+    if (!byGame.has(v.gameId)) byGame.set(v.gameId, []);
+    byGame.get(v.gameId).push(v);
+  }
+  return rows.map((row) => gameFromRow(row, byGame.get(row.id) || []));
 }
 
 // ---------- 预编译语句 ----------
@@ -331,6 +359,36 @@ const stmtInsertComment = db.prepare(`
 `);
 const stmtDeleteComment = db.prepare('DELETE FROM comments WHERE id = ?');
 
+const stmtGameCountByUser = db.prepare(
+  'SELECT COUNT(*) AS c FROM games WHERE userId = ?'
+);
+const stmtStarCountByUser = db.prepare(
+  'SELECT COUNT(*) AS c FROM stars WHERE userId = ?'
+);
+const stmtFollowerCount = db.prepare(
+  'SELECT COUNT(*) AS c FROM follows WHERE followingId = ?'
+);
+const stmtFollowingCount = db.prepare(
+  'SELECT COUNT(*) AS c FROM follows WHERE followerId = ?'
+);
+const stmtHasFollow = db.prepare(
+  'SELECT 1 AS x FROM follows WHERE followerId = ? AND followingId = ?'
+);
+const stmtAddFollow = db.prepare(
+  'INSERT OR IGNORE INTO follows (followerId, followingId, createdAt) VALUES (?, ?, ?)'
+);
+const stmtRemoveFollow = db.prepare(
+  'DELETE FROM follows WHERE followerId = ? AND followingId = ?'
+);
+// 时间线：JOIN follows 一次捞完，只保留关注对象的作品
+const stmtFeedGames = db.prepare(`
+  SELECT g.* FROM games g
+  JOIN follows f ON f.followingId = g.userId
+  WHERE f.followerId = ?
+  ORDER BY g.updatedAt DESC, g.rowid DESC
+  LIMIT ?
+`);
+
 const stmtUserByName = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE');
 const stmtUserById = db.prepare('SELECT * FROM users WHERE id = ?');
 const stmtInsertUser = db.prepare(`
@@ -345,19 +403,20 @@ function getGame(id) {
 }
 
 function listGames() {
-  return stmtAllGames.all().map((row) => gameFromRow(row, stmtVersionsByGame.all(row.id)));
+  return rowsToGames(stmtAllGames.all());
 }
 
 function listGamesByUser(userId) {
-  return stmtGamesByUser.all(String(userId || '')).map((row) =>
-    gameFromRow(row, stmtVersionsByGame.all(row.id))
-  );
+  return rowsToGames(stmtGamesByUser.all(String(userId || '')));
 }
 
 function listGamesStarredBy(userId) {
-  return stmtStarsByUser.all(String(userId || '')).map((row) =>
-    gameFromRow(row, stmtVersionsByGame.all(row.id))
-  );
+  return rowsToGames(stmtStarsByUser.all(String(userId || '')));
+}
+
+// 关注时间线：只取我关注的作者发的项目
+function listFeedGames(userId, limit) {
+  return rowsToGames(stmtFeedGames.all(String(userId || ''), Number(limit) || 50));
 }
 
 function gameRowParams(project) {
@@ -491,6 +550,32 @@ function publicUser(u) {
   return { id: u.id, username: u.username, createdAt: u.createdAt };
 }
 
+// ---------- 关注 ----------
+function gameCountByUser(userId) {
+  return stmtGameCountByUser.get(String(userId || '')).c;
+}
+function starCountByUser(userId) {
+  return stmtStarCountByUser.get(String(userId || '')).c;
+}
+function followerCount(userId) {
+  return stmtFollowerCount.get(String(userId || '')).c;
+}
+function followingCount(userId) {
+  return stmtFollowingCount.get(String(userId || '')).c;
+}
+function hasFollow(followerId, followingId) {
+  if (!followerId || !followingId) return false;
+  return !!stmtHasFollow.get(String(followerId), String(followingId));
+}
+function toggleFollow(followerId, followingId) {
+  if (hasFollow(followerId, followingId)) {
+    stmtRemoveFollow.run(String(followerId), String(followingId));
+    return { following: false, followerCount: followerCount(followingId) };
+  }
+  stmtAddFollow.run(String(followerId), String(followingId), new Date().toISOString());
+  return { following: true, followerCount: followerCount(followingId) };
+}
+
 // ---------- 版本定位 ----------
 function pickVersion(project, versionParam) {
   if (!versionParam) {
@@ -571,15 +656,20 @@ function viewWithSocial(g, userId) {
   });
 }
 
-// 批量版本：一次 GROUP BY 拿全站计数，避免 N+1
+// 批量版本：计数用 GROUP BY，当前用户 Star 过的项目一次捞成 Set，全程无循环查库
 function viewsWithSocial(list, userId) {
   const starMap = starCountMap();
   const commentMap = commentCountMap();
+  const mine = new Set(
+    userId
+      ? db.prepare('SELECT gameId FROM stars WHERE userId = ?').all(String(userId)).map((r) => r.gameId)
+      : []
+  );
   return list.map((g) =>
     projectView(g, {
       starCount: starMap.get(g.id) || 0,
       commentCount: commentMap.get(g.id) || 0,
-      starred: !!userId && hasStar(userId, g.id)
+      starred: mine.has(g.id)
     })
   );
 }
@@ -1121,6 +1211,64 @@ app.get('/api/games/:id', optionalAuth, (req, res) => {
   });
 });
 
+// ==================== 用户主页 / 关注 / 动态 ====================
+// 用户资料：作品、Star 过的项目、粉丝数、关注数
+app.get('/api/users/:username', optionalAuth, (req, res) => {
+  const user = findUserByName(req.params.username);
+  if (!user) return res.status(404).json({ ok: false, error: '用户不存在' });
+
+  const viewerId = req.user ? req.user.id : '';
+  const isSelf = !!viewerId && viewerId === user.id;
+
+  res.json({
+    ok: true,
+    user: {
+      id: user.id,
+      username: user.username,
+      createdAt: user.createdAt,
+      initial: (user.username || '?').trim().charAt(0).toUpperCase() || '?'
+    },
+    stats: {
+      games: gameCountByUser(user.id),
+      stars: starCountByUser(user.id),
+      followers: followerCount(user.id),
+      following: followingCount(user.id)
+    },
+    isSelf,
+    isFollowing: isSelf ? false : hasFollow(viewerId, user.id),
+    games: viewsWithSocial(listGamesByUser(user.id), viewerId),
+    starredGames: viewsWithSocial(listGamesStarredBy(user.id), viewerId)
+  });
+});
+
+// 关注 / 取关（切换）；不能关注自己
+app.post('/api/users/:username/follow', requireAuth, (req, res) => {
+  const target = findUserByName(req.params.username);
+  if (!target) return res.status(404).json({ ok: false, error: '用户不存在' });
+  if (target.id === req.user.id) {
+    return res.status(400).json({ ok: false, error: '不能关注自己' });
+  }
+
+  const result = toggleFollow(req.user.id, target.id);
+  res.json({
+    ok: true,
+    following: result.following,
+    followerCount: result.followerCount,
+    followingCount: followingCount(req.user.id)
+  });
+});
+
+// 关注动态：我关注的作者最近发布/更新的项目
+app.get('/api/feed', requireAuth, (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 30, 1), 100);
+  const games = listFeedGames(req.user.id, limit);
+  res.json({
+    ok: true,
+    games: viewsWithSocial(games, req.user.id),
+    followingCount: followingCount(req.user.id)
+  });
+});
+
 // Star / 取消 Star（切换）
 app.post('/api/games/:id/star', requireAuth, (req, res) => {
   const project = getGame(req.params.id);
@@ -1614,6 +1762,11 @@ app.get('/my-games', (req, res) =>
 );
 app.get('/stars', (req, res) =>
   res.sendFile(path.join(ROOT, 'public', 'stars.html'))
+);
+
+// 用户主页 /u/<username>
+app.get('/u/:username', (req, res) =>
+  res.sendFile(path.join(ROOT, 'public', 'user.html'))
 );
 
 app.get('/g/:id', (req, res) => {

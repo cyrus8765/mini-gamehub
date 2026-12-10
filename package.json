@@ -1,8 +1,8 @@
 {
   "name": "mini-gamehub",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "private": true,
-  "description": "HTML5 项目托管平台：单文件/ZIP 多文件上传、版本管理、文件树与 README、在线预览、账号系统、Star 与评论、CodeMirror 在线编辑",
+  "description": "最小可运行的 HTML5 项目托管平台：ZIP 多文件、版本管理、Star/评论/关注、在线编辑，元数据存 SQLite",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"

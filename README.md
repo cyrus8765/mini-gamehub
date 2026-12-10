@@ -1,6 +1,6 @@
 # Mini GameHub
 
-**当前版本：v2.1.0**  
+**当前版本：v2.2.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行。
 
 - 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3
@@ -41,6 +41,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 我的游戏 `/my-games`：只列自己的项目
 - 删除：登录 + 只能删自己的，目录整棵删掉，Star 和评论一起级联清理
 - Star：登录后点按钮切换，卡片和仓库页都显示 Star 数，`/stars` 看我收藏的
+- 用户主页 `/u/:username`：首字母头像、作品数 / Star 数 / 粉丝 / 关注、Ta 的作品与 Ta Star 过的项目，可一键关注（不能关注自己）
+- 关注动态：首页「关注动态」Tab 走 `/api/feed`，按更新时间倒序显示你关注的作者的作品；卡片和仓库页的作者名都能点进主页
 - 评论：登录后可发表（≤500 字），列表显示首字母头像、用户名、时间、内容，只能删自己的
 
 ## 页面路由
@@ -51,6 +53,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | `/auth` | 登录 / 注册 |
 | `/my-games` | 我的项目 |
 | `/stars` | 我的收藏（Star 过的项目） |
+| `/u/:username` | 用户主页：资料 + 作品 + Star 过的项目 + 关注按钮 |
 | `/g/:id` | 仓库主页（README + 文件树），`?v=2` 查看历史版本 |
 | `/g/:id/blob/*?v=2` | 代码查看页（可带版本号） |
 | `/play/:id` | 单文件项目：直接返回 html |
@@ -83,6 +86,9 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | DELETE | `/api/games/:id/file` | 删除文件，body：`path`（仅作者） |
 | GET | `/api/games/:id/download?v=` | 按版本重新打包下载（zip）或直接下 html |
 | DELETE | `/api/games/:id` | 删除项目（需登录 + 本人，所有版本一起删） |
+| GET | `/api/users/:username` | 用户资料：`user`、`stats`（games/stars/followers/following）、`isSelf`、`isFollowing`、`games`、`starredGames` |
+| POST | `/api/users/:username/follow` | 关注 / 取关切换（需登录，不能关注自己），返回 `following`、`followerCount`、`followingCount` |
+| GET | `/api/feed?limit=30` | 关注动态：我关注的作者的作品，按 `updatedAt` 倒序（需登录，limit 上限 100） |
 
 ## 安全措施
 
@@ -107,6 +113,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | `game_versions` | `id` PK, `gameId` FK, `version`, `entry`, `dir`, `file`, `size`, `fileCount`, `createdAt`，`UNIQUE(gameId, version)` | `dir` 是 `uploads/` 下相对目录，`file` 是单文件项目的文件名 |
 | `stars` | `userId` + `gameId` 联合主键, `createdAt` | 删项目级联清 |
 | `comments` | `id` PK, `gameId` FK, `userId`, `username`, `content`, `createdAt` | 删项目级联清 |
+| `follows` | `followerId` + `followingId` 联合主键, `createdAt` | 两个字段都外键到 `users(id)`，删用户级联清 |
 
 外键全部 `ON DELETE CASCADE`，删一个项目自动清掉它的版本、Star 和评论；`journal_mode=WAL`，读写并发更稳。
 
@@ -116,6 +123,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 列表类接口用 `GROUP BY` 一次性算出全站 star / 评论数（`viewsWithSocial()`），不做 N+1 查询
 - 上传、发布新版本在事务里写 `games` + `game_versions`，不会出现“有项目没版本”的半截数据
 - 游玩次数用 `UPDATE games SET plays = plays + 1` 原子累加，不再整表读改写
+- 关注动态用 `games JOIN follows ON follows.followingId = games.userId` 一条 SQL 取完，不在 JS 里按作者循环查库
+- 作品 / Star / 粉丝 / 关注四个计数都是 `COUNT(*)` 单查询；批量列表的版本用一次 `IN (...)` 查询捞齐
 
 ## 目录结构
 
@@ -134,10 +143,10 @@ mini-gamehub/
     auth.html          # 登录注册
     my-games.html      # 我的项目
     stars.html         # 我的收藏
+    user.html          # 用户主页（/u/<username>）
     game.html          # 仓库主页
     code.html          # 代码浏览
     app.js / app.css   # 公共脚本与样式
-    stars.html         # 我的收藏
 ```
 
 ## 已知取舍
@@ -151,6 +160,7 @@ mini-gamehub/
 
 ## 版本历史
 
+- **v2.2.0**：用户主页与关注体系——新增 `follows` 表、`/api/users/:username`（作品 / Star / 粉丝 / 关注四类计数，JOIN 查询）、`/api/users/:username/follow` 关注切换、`/api/feed` 关注动态；新增 `/u/:username` 页面，首页加「关注动态」Tab，卡片与仓库页作者名可点进主页
 - **v2.1.0**：数据层从 `data.json` / `users.json` 全量迁移到 SQLite（better-sqlite3），users / games / game_versions / stars / comments 五张表、外键级联、WAL；所有读写改用 prepared statement；新增 `migrate.js` 一键导入老数据；接口返回结构保持不变，前端零改动
 - **v2.0.0**：在线代码编辑（CodeMirror 5，保存 / 新建 / 删除文件，仅作者，防目录穿越，预览自动绕缓存）；Star 与评论；`/api/version`
 - **v1.4.0**：仓库版本管理（`versions` 数组、`uploads/<id>/v<n>/`、版本切换、按版本打包下载、`?update=<id>` 发新版本）
