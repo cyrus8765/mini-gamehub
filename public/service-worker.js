@@ -7,7 +7,7 @@
  */
 
 // 每次发版请同步这个版本号（改了才会重建缓存，否则老用户会一直吃旧 CSS/JS）
-const VERSION = 'v2.7.0';
+const VERSION = 'v2.8.0';
 const SHELL_CACHE = 'gamehub-shell-' + VERSION;
 const RUNTIME_CACHE = 'gamehub-runtime-' + VERSION;
 
