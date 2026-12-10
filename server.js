@@ -20,8 +20,7 @@ const APP_VERSION = (() => {
 })();
 const UPLOAD_DIR = path.join(ROOT, 'uploads');
 const TMP_DIR = path.join(UPLOAD_DIR, '_tmp');
-const DATA_FILE = path.join(ROOT, 'data.json');
-const USERS_FILE = path.join(ROOT, 'users.json');
+// 老数据文件：仅迁移脚本 migrate.js 使用，服务运行时不再读写
 const SECRET_FILE = path.join(ROOT, '.jwt-secret');
 
 const TOKEN_TTL = '7d';
@@ -35,9 +34,6 @@ const JUNK_NAMES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db', 'desktop.ini']
 // ---------- 目录与文件初始化 ----------
 for (const dir of [UPLOAD_DIR, TMP_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-}
-for (const file of [DATA_FILE, USERS_FILE]) {
-  if (!fs.existsSync(file)) fs.writeFileSync(file, '[]', 'utf8');
 }
 
 // ---------- JWT 密钥 ----------
@@ -56,23 +52,6 @@ function loadJwtSecret() {
 }
 const JWT_SECRET = loadJwtSecret();
 
-// ---------- 通用 JSON ----------
-function readJsonList(file) {
-  try {
-    const raw = fs.readFileSync(file, 'utf8').trim();
-    if (!raw) return [];
-    const list = JSON.parse(raw);
-    return Array.isArray(list) ? list : [];
-  } catch (e) {
-    console.error(`[${path.basename(file)}] 解析失败，按空列表处理:`, e.message);
-    return [];
-  }
-}
-function writeJsonList(file, list) {
-  fs.writeFileSync(file, JSON.stringify(list, null, 2), 'utf8');
-}
-
-// ---------- 路径安全 ----------
 function safeJoin(root, relPath) {
   const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
   const target = path.resolve(root, clean);
@@ -176,11 +155,77 @@ function normalizeProject(g) {
   };
 }
 
-// ---------- 数据仓库：{ games, stars, comments } ----------
-// 兼容历史格式：老 data.json 是纯数组，读到后自动升级成对象结构
-function normalizeStar(s) {
-  return { userId: String(s.userId || ''), gameId: String(s.gameId || '') };
-}
+// ==================== SQLite 数据层 ====================
+// 所有结构化数据都落在 database.db；uploads/ 里只放项目文件本体。
+const Database = require('better-sqlite3');
+const DB_FILE = path.join(ROOT, 'database.db');
+const db = new Database(DB_FILE);
+db.pragma('journal_mode = WAL'); // 读写并发更友好
+db.pragma('synchronous = NORMAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS users (
+  id        TEXT PRIMARY KEY,
+  username  TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password  TEXT NOT NULL,
+  createdAt TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS games (
+  id             TEXT PRIMARY KEY,
+  name           TEXT NOT NULL,
+  description    TEXT NOT NULL DEFAULT '',
+  cover          TEXT NOT NULL DEFAULT '',
+  tags           TEXT NOT NULL DEFAULT '',
+  type           TEXT NOT NULL DEFAULT 'single',
+  userId         TEXT NOT NULL DEFAULT '',
+  author         TEXT NOT NULL DEFAULT '匿名',
+  plays          INTEGER NOT NULL DEFAULT 0,
+  entry          TEXT NOT NULL DEFAULT '',
+  size           INTEGER NOT NULL DEFAULT 0,
+  fileCount      INTEGER NOT NULL DEFAULT 0,
+  currentVersion INTEGER NOT NULL DEFAULT 1,
+  createdAt      TEXT NOT NULL,
+  updatedAt      TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS game_versions (
+  id        INTEGER PRIMARY KEY AUTOINCREMENT,
+  gameId    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  version   INTEGER NOT NULL,
+  entry     TEXT NOT NULL DEFAULT '',
+  dir       TEXT NOT NULL DEFAULT '',
+  file      TEXT NOT NULL DEFAULT '',
+  size      INTEGER NOT NULL DEFAULT 0,
+  fileCount INTEGER NOT NULL DEFAULT 0,
+  createdAt TEXT NOT NULL,
+  UNIQUE (gameId, version)
+);
+
+CREATE TABLE IF NOT EXISTS stars (
+  userId    TEXT NOT NULL,
+  gameId    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  createdAt TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (userId, gameId)
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id        TEXT PRIMARY KEY,
+  gameId    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  userId    TEXT NOT NULL,
+  username  TEXT NOT NULL,
+  content   TEXT NOT NULL,
+  createdAt TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_versions_game ON game_versions(gameId);
+CREATE INDEX IF NOT EXISTS idx_stars_game ON stars(gameId);
+CREATE INDEX IF NOT EXISTS idx_comments_game ON comments(gameId, createdAt);
+CREATE INDEX IF NOT EXISTS idx_games_user ON games(userId);
+`);
+
+// ---------- 行 → 对象 ----------
 function normalizeComment(c) {
   return {
     id: String(c.id || ''),
@@ -192,68 +237,255 @@ function normalizeComment(c) {
   };
 }
 
-function readStore() {
-  let parsed;
-  try {
-    const raw = fs.readFileSync(DATA_FILE, 'utf8').trim();
-    parsed = raw ? JSON.parse(raw) : [];
-  } catch (e) {
-    console.error('[data.json] 解析失败，按空数据处理:', e.message);
-    parsed = [];
-  }
-
-  if (Array.isArray(parsed)) {
-    return { games: parsed.map(normalizeProject), stars: [], comments: [] };
-  }
-  return {
-    games: (Array.isArray(parsed.games) ? parsed.games : []).map(normalizeProject),
-    stars: (Array.isArray(parsed.stars) ? parsed.stars : [])
-      .map(normalizeStar)
-      .filter((s) => s.userId && s.gameId),
-    comments: (Array.isArray(parsed.comments) ? parsed.comments : [])
-      .map(normalizeComment)
-      .filter((c) => c.id && c.gameId)
-  };
-}
-
-// 同步读写 + 单文件落盘，简单可靠；写之前重新读一次，避免覆盖别的改动
-function writeStore(store) {
-  writeJsonList(DATA_FILE, {
-    games: store.games,
-    stars: store.stars,
-    comments: store.comments
+function versionFromRow(r) {
+  return normalizeVersion({
+    version: r.version,
+    dir: r.dir,
+    file: r.file,
+    entry: r.entry,
+    size: r.size,
+    fileCount: r.fileCount,
+    createdAt: r.createdAt
   });
 }
 
-function readProjects() {
-  return readStore().games;
-}
-function writeProjects(list) {
-  const store = readStore();
-  store.games = list;
-  writeStore(store);
+function gameFromRow(row, versionRows) {
+  return normalizeProject({
+    id: row.id,
+    type: row.type,
+    isZip: row.type === 'zip',
+    name: row.name,
+    description: row.description,
+    cover: row.cover,
+    tags: row.tags ? String(row.tags).split(',').filter(Boolean) : [],
+    userId: row.userId,
+    author: row.author,
+    plays: row.plays,
+    entry: row.entry,
+    size: row.size,
+    fileCount: row.fileCount,
+    currentVersion: row.currentVersion,
+    versions: versionRows.map(versionFromRow),
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt
+  });
 }
 
-function countStars(stars, gameId) {
-  return stars.reduce((n, s) => (s.gameId === gameId ? n + 1 : n), 0);
-}
-function countComments(comments, gameId) {
-  return comments.reduce((n, c) => (c.gameId === gameId ? n + 1 : n), 0);
+// ---------- 预编译语句 ----------
+const stmtGameById = db.prepare('SELECT * FROM games WHERE id = ?');
+const stmtAllGames = db.prepare('SELECT * FROM games ORDER BY createdAt DESC, rowid DESC');
+const stmtGamesByUser = db.prepare(
+  'SELECT * FROM games WHERE userId = ? ORDER BY createdAt DESC, rowid DESC'
+);
+const stmtVersionsByGame = db.prepare(
+  'SELECT * FROM game_versions WHERE gameId = ? ORDER BY version ASC'
+);
+const stmtInsertGame = db.prepare(`
+  INSERT INTO games (id, name, description, cover, tags, type, userId, author, plays,
+                     entry, size, fileCount, currentVersion, createdAt, updatedAt)
+  VALUES (@id, @name, @description, @cover, @tags, @type, @userId, @author, @plays,
+          @entry, @size, @fileCount, @currentVersion, @createdAt, @updatedAt)
+`);
+const stmtUpdateGame = db.prepare(`
+  UPDATE games SET name = @name, description = @description, cover = @cover, tags = @tags,
+                   userId = @userId, author = @author, plays = @plays, entry = @entry,
+                   size = @size, fileCount = @fileCount, currentVersion = @currentVersion,
+                   updatedAt = @updatedAt
+  WHERE id = @id
+`);
+const stmtDeleteGame = db.prepare('DELETE FROM games WHERE id = ?');
+const stmtBumpPlays = db.prepare('UPDATE games SET plays = plays + 1 WHERE id = ?');
+const stmtInsertVersion = db.prepare(`
+  INSERT INTO game_versions (gameId, version, entry, dir, file, size, fileCount, createdAt)
+  VALUES (@gameId, @version, @entry, @dir, @file, @size, @fileCount, @createdAt)
+  ON CONFLICT (gameId, version) DO UPDATE SET
+    entry = excluded.entry, dir = excluded.dir, file = excluded.file,
+    size = excluded.size, fileCount = excluded.fileCount
+`);
+
+const stmtStarCount = db.prepare('SELECT COUNT(*) AS c FROM stars WHERE gameId = ?');
+const stmtStarHas = db.prepare('SELECT 1 AS x FROM stars WHERE userId = ? AND gameId = ?');
+const stmtStarAdd = db.prepare(
+  'INSERT OR IGNORE INTO stars (userId, gameId, createdAt) VALUES (?, ?, ?)'
+);
+const stmtStarRemove = db.prepare('DELETE FROM stars WHERE userId = ? AND gameId = ?');
+const stmtStarCountsAll = db.prepare(
+  'SELECT gameId, COUNT(*) AS c FROM stars GROUP BY gameId'
+);
+const stmtStarsByUser = db.prepare(
+  `SELECT g.* FROM stars s JOIN games g ON g.id = s.gameId
+   WHERE s.userId = ? ORDER BY s.createdAt DESC, g.createdAt DESC`
+);
+
+const stmtCommentCount = db.prepare('SELECT COUNT(*) AS c FROM comments WHERE gameId = ?');
+const stmtCommentCountsAll = db.prepare(
+  'SELECT gameId, COUNT(*) AS c FROM comments GROUP BY gameId'
+);
+const stmtCommentsByGame = db.prepare(
+  'SELECT * FROM comments WHERE gameId = ? ORDER BY createdAt DESC, rowid DESC'
+);
+const stmtCommentById = db.prepare('SELECT * FROM comments WHERE id = ?');
+const stmtInsertComment = db.prepare(`
+  INSERT INTO comments (id, gameId, userId, username, content, createdAt)
+  VALUES (@id, @gameId, @userId, @username, @content, @createdAt)
+`);
+const stmtDeleteComment = db.prepare('DELETE FROM comments WHERE id = ?');
+
+const stmtUserByName = db.prepare('SELECT * FROM users WHERE username = ? COLLATE NOCASE');
+const stmtUserById = db.prepare('SELECT * FROM users WHERE id = ?');
+const stmtInsertUser = db.prepare(`
+  INSERT INTO users (id, username, password, createdAt) VALUES (@id, @username, @password, @createdAt)
+`);
+
+// ---------- 游戏 ----------
+function getGame(id) {
+  const row = stmtGameById.get(String(id || ''));
+  if (!row) return null;
+  return gameFromRow(row, stmtVersionsByGame.all(row.id));
 }
 
-function normalizeUser(u) {
+function listGames() {
+  return stmtAllGames.all().map((row) => gameFromRow(row, stmtVersionsByGame.all(row.id)));
+}
+
+function listGamesByUser(userId) {
+  return stmtGamesByUser.all(String(userId || '')).map((row) =>
+    gameFromRow(row, stmtVersionsByGame.all(row.id))
+  );
+}
+
+function listGamesStarredBy(userId) {
+  return stmtStarsByUser.all(String(userId || '')).map((row) =>
+    gameFromRow(row, stmtVersionsByGame.all(row.id))
+  );
+}
+
+function gameRowParams(project) {
   return {
-    id: String(u.id || ''),
-    username: String(u.username || ''),
-    passwordHash: String(u.passwordHash || ''),
-    createdAt: u.createdAt || ''
+    id: project.id,
+    name: project.name,
+    description: project.description || '',
+    cover: project.cover || '',
+    tags: (project.tags || []).join(','),
+    type: project.type,
+    userId: project.userId || '',
+    author: project.author || '匿名',
+    plays: project.plays || 0,
+    entry: project.entry || '',
+    size: project.size || 0,
+    fileCount: project.fileCount || 0,
+    currentVersion: project.currentVersion || 1,
+    createdAt: project.createdAt || new Date().toISOString(),
+    updatedAt: project.updatedAt || new Date().toISOString()
   };
 }
-function readUsers() {
-  return readJsonList(USERS_FILE).map(normalizeUser);
+
+const insertGameTx = db.transaction((project) => {
+  stmtInsertGame.run(gameRowParams(project));
+  project.versions.forEach((v) => saveVersion(project.id, v));
+});
+
+const saveGameTx = db.transaction((project) => {
+  const exists = stmtGameById.get(project.id);
+  if (exists) stmtUpdateGame.run(gameRowParams(project));
+  else stmtInsertGame.run(gameRowParams(project));
+  project.versions.forEach((v) => saveVersion(project.id, v));
+});
+
+function saveGame(project) {
+  saveGameTx(project);
 }
-function writeUsers(list) {
-  writeJsonList(USERS_FILE, list);
+
+function insertGame(project) {
+  insertGameTx(project);
+}
+
+function saveVersion(gameId, version) {
+  stmtInsertVersion.run({
+    gameId,
+    version: version.version,
+    entry: version.entry || '',
+    dir: version.dir || '',
+    file: version.file || '',
+    size: version.size || 0,
+    fileCount: version.fileCount || 0,
+    createdAt: version.createdAt || new Date().toISOString()
+  });
+}
+
+function deleteGame(gameId) {
+  // game_versions / stars / comments 靠外键 ON DELETE CASCADE 一起清掉
+  return stmtDeleteGame.run(String(gameId || ''));
+}
+
+function bumpPlays(gameId) {
+  stmtBumpPlays.run(String(gameId || ''));
+}
+
+// ---------- Star ----------
+function starCount(gameId) {
+  return stmtStarCount.get(String(gameId || '')).c;
+}
+function hasStar(userId, gameId) {
+  return !!stmtStarHas.get(String(userId || ''), String(gameId || ''));
+}
+function toggleStar(userId, gameId) {
+  if (hasStar(userId, gameId)) {
+    stmtStarRemove.run(String(userId), String(gameId));
+    return { starred: false, starCount: starCount(gameId) };
+  }
+  stmtStarAdd.run(String(userId), String(gameId), new Date().toISOString());
+  return { starred: true, starCount: starCount(gameId) };
+}
+function starCountMap() {
+  const map = new Map();
+  stmtStarCountsAll.all().forEach((r) => map.set(r.gameId, r.c));
+  return map;
+}
+
+// ---------- 评论 ----------
+function commentCount(gameId) {
+  return stmtCommentCount.get(String(gameId || '')).c;
+}
+function commentCountMap() {
+  const map = new Map();
+  stmtCommentCountsAll.all().forEach((r) => map.set(r.gameId, r.c));
+  return map;
+}
+function listComments(gameId) {
+  return stmtCommentsByGame.all(String(gameId || '')).map(normalizeComment);
+}
+function getComment(id) {
+  const row = stmtCommentById.get(String(id || ''));
+  return row ? normalizeComment(row) : null;
+}
+function insertComment(comment) {
+  stmtInsertComment.run(comment);
+}
+function removeComment(id) {
+  return stmtDeleteComment.run(String(id || ''));
+}
+
+// ---------- 用户 ----------
+function findUserByName(username) {
+  const row = stmtUserByName.get(String(username || '').trim());
+  return row
+    ? { id: row.id, username: row.username, passwordHash: row.password, createdAt: row.createdAt }
+    : null;
+}
+function findUserById(id) {
+  const row = stmtUserById.get(String(id || ''));
+  return row
+    ? { id: row.id, username: row.username, passwordHash: row.password, createdAt: row.createdAt }
+    : null;
+}
+function insertUser(user) {
+  stmtInsertUser.run({
+    id: user.id,
+    username: user.username,
+    password: user.passwordHash,
+    createdAt: user.createdAt
+  });
 }
 function publicUser(u) {
   return { id: u.id, username: u.username, createdAt: u.createdAt };
@@ -331,12 +563,25 @@ function projectView(g, extra) {
 }
 
 // 带社交数据的视图：starCount / commentCount / starred
-function viewWithSocial(g, store, userId) {
+function viewWithSocial(g, userId) {
   return projectView(g, {
-    starCount: countStars(store.stars, g.id),
-    commentCount: countComments(store.comments, g.id),
-    starred: !!userId && store.stars.some((s) => s.gameId === g.id && s.userId === userId)
+    starCount: starCount(g.id),
+    commentCount: commentCount(g.id),
+    starred: !!userId && hasStar(userId, g.id)
   });
+}
+
+// 批量版本：一次 GROUP BY 拿全站计数，避免 N+1
+function viewsWithSocial(list, userId) {
+  const starMap = starCountMap();
+  const commentMap = commentCountMap();
+  return list.map((g) =>
+    projectView(g, {
+      starCount: starMap.get(g.id) || 0,
+      commentCount: commentMap.get(g.id) || 0,
+      starred: !!userId && hasStar(userId, g.id)
+    })
+  );
 }
 
 // 可选登录：带了有效 token 就挂 req.user，没带也不拦
@@ -345,7 +590,7 @@ function optionalAuth(req, res, next) {
   if (!token) return next();
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    const user = readUsers().find((u) => u.id === payload.sub);
+    const user = findUserById(payload.sub);
     if (user) req.user = publicUser(user);
   } catch (e) {
     /* token 无效就当游客 */
@@ -525,7 +770,7 @@ function requireAuth(req, res, next) {
   if (!token) return res.status(401).json({ ok: false, error: '请先登录' });
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    const user = readUsers().find((u) => u.id === payload.sub);
+    const user = findUserById(payload.sub);
     if (!user) {
       return res
         .status(401)
@@ -600,23 +845,24 @@ app.post('/api/auth/register', async (req, res) => {
     return res.status(400).json({ ok: false, error: '密码需 6-64 位' });
   }
 
-  const users = readUsers();
-  if (users.some((u) => u.username.toLowerCase() === username.toLowerCase())) {
+  if (findUserByName(username)) {
     return res.status(409).json({ ok: false, error: '该用户名已被注册' });
   }
 
   try {
     const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-    const user = normalizeUser({
+    const user = {
       id: 'u_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
       username,
       passwordHash,
       createdAt: new Date().toISOString()
-    });
-    users.push(user);
-    writeUsers(users);
+    };
+    insertUser(user);
     res.json({ ok: true, token: signToken(user), user: publicUser(user) });
   } catch (e) {
+    if (String(e.code || '').startsWith('SQLITE_CONSTRAINT')) {
+      return res.status(409).json({ ok: false, error: '该用户名已被注册' });
+    }
     console.error('[register] 失败:', e.message);
     res.status(500).json({ ok: false, error: '注册失败，请稍后重试' });
   }
@@ -629,9 +875,7 @@ app.post('/api/auth/login', async (req, res) => {
     return res.status(400).json({ ok: false, error: '请填写用户名和密码' });
   }
 
-  const user = readUsers().find(
-    (u) => u.username.toLowerCase() === username.toLowerCase()
-  );
+  const user = findUserByName(username);
   if (!user) return res.status(401).json({ ok: false, error: '用户名或密码错误' });
 
   try {
@@ -674,12 +918,10 @@ app.post('/api/upload', requireAuth, (req, res) => {
     try {
       // ---------- 更新已有项目的版本 ----------
       if (updateId) {
-        const list = readProjects();
-        const index = list.findIndex((g) => g.id === updateId);
-        if (index === -1) {
+        const project = getGame(updateId);
+        if (!project) {
           return res.status(404).json({ ok: false, error: '要更新的项目不存在' });
         }
-        const project = list[index];
 
         // 校验必须是原作者（无主老数据允许任意登录用户接管）
         if (project.userId && project.userId !== req.user.id) {
@@ -751,13 +993,12 @@ app.post('/api/upload', requireAuth, (req, res) => {
         project.updatedAt = newVersion.createdAt;
         if (!project.userId) project.userId = req.user.id; // 老数据接管
 
-        list[index] = project;
-        writeProjects(list);
+        saveGame(project);
         return res.json({
           ok: true,
           updated: true,
           version: newVersion.version,
-          game: viewWithSocial(normalizeProject(project), readStore(), req.user.id)
+          game: viewWithSocial(project, req.user.id)
         });
       }
 
@@ -833,13 +1074,11 @@ app.post('/api/upload', requireAuth, (req, res) => {
         });
       }
 
-      const list = readProjects();
-      list.unshift(project);
-      writeProjects(list);
+      insertGame(project);
       res.json({
         ok: true,
         updated: false,
-        game: viewWithSocial(project, readStore(), req.user.id)
+        game: viewWithSocial(project, req.user.id)
       });
     } catch (e) {
       console.error('[upload] 失败:', e.message);
@@ -854,84 +1093,56 @@ app.post('/api/upload', requireAuth, (req, res) => {
 
 // ==================== 列表 / 详情 ====================
 app.get('/api/games', optionalAuth, (req, res) => {
-  const store = readStore();
   const uid = req.user ? req.user.id : '';
-  res.json({ ok: true, games: store.games.map((g) => viewWithSocial(g, store, uid)) });
+  res.json({ ok: true, games: viewsWithSocial(listGames(), uid) });
 });
 
 app.get('/api/my-games', requireAuth, (req, res) => {
-  const store = readStore();
-  const games = store.games
-    .filter((g) => g.userId === req.user.id)
-    .map((g) => viewWithSocial(g, store, req.user.id));
-  res.json({ ok: true, games });
+  res.json({
+    ok: true,
+    games: viewsWithSocial(listGamesByUser(req.user.id), req.user.id)
+  });
 });
 
 // 我 Star 过的项目
 app.get('/api/my-stars', requireAuth, (req, res) => {
-  const store = readStore();
-  const mine = new Set(
-    store.stars.filter((s) => s.userId === req.user.id).map((s) => s.gameId)
-  );
-  const games = store.games
-    .filter((g) => mine.has(g.id))
-    .map((g) => viewWithSocial(g, store, req.user.id));
-  res.json({ ok: true, games });
+  res.json({
+    ok: true,
+    games: viewsWithSocial(listGamesStarredBy(req.user.id), req.user.id)
+  });
 });
 
 app.get('/api/games/:id', optionalAuth, (req, res) => {
-  const store = readStore();
-  const project = store.games.find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
   res.json({
     ok: true,
-    game: viewWithSocial(project, store, req.user ? req.user.id : '')
+    game: viewWithSocial(project, req.user ? req.user.id : '')
   });
 });
 
 // Star / 取消 Star（切换）
 app.post('/api/games/:id/star', requireAuth, (req, res) => {
-  const store = readStore();
-  const project = store.games.find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
-  const index = store.stars.findIndex(
-    (s) => s.gameId === project.id && s.userId === req.user.id
-  );
-  let starred;
-  if (index >= 0) {
-    store.stars.splice(index, 1);
-    starred = false;
-  } else {
-    store.stars.push({ userId: req.user.id, gameId: project.id });
-    starred = true;
-  }
-  writeStore(store);
-
-  res.json({
-    ok: true,
-    starred,
-    starCount: countStars(store.stars, project.id)
-  });
+  const result = toggleStar(req.user.id, project.id);
+  res.json({ ok: true, starred: result.starred, starCount: result.starCount });
 });
 
 // ==================== 评论 ====================
 app.get('/api/games/:id/comments', (req, res) => {
-  const store = readStore();
-  const project = store.games.find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
-  const comments = store.comments
-    .filter((c) => c.gameId === project.id)
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1)) // 新的在前
-    .map((c) => ({
-      id: c.id,
-      gameId: c.gameId,
-      userId: c.userId,
-      username: c.username,
-      content: c.content,
-      createdAt: c.createdAt
-    }));
+  const comments = listComments(project.id).map((c) => ({
+    id: c.id,
+    gameId: c.gameId,
+    userId: c.userId,
+    username: c.username,
+    content: c.content,
+    createdAt: c.createdAt
+  }));
 
   res.json({ ok: true, comments, total: comments.length });
 });
@@ -945,47 +1156,42 @@ app.post('/api/games/:id/comments', requireAuth, (req, res) => {
     return res.status(400).json({ ok: false, error: '评论最多 500 字' });
   }
 
-  const store = readStore();
-  const project = store.games.find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
-  const comment = normalizeComment({
+  const comment = {
     id: 'c_' + Date.now().toString(36) + crypto.randomBytes(3).toString('hex'),
     gameId: project.id,
     userId: req.user.id,
     username: req.user.username,
     content,
     createdAt: new Date().toISOString()
-  });
+  };
 
-  store.comments.push(comment);
-  writeStore(store);
+  insertComment(comment);
 
-  res.json({ ok: true, comment, total: countComments(store.comments, project.id) });
+  res.json({ ok: true, comment, total: commentCount(project.id) });
 });
 
 app.delete('/api/comments/:id', requireAuth, (req, res) => {
-  const store = readStore();
-  const index = store.comments.findIndex((c) => c.id === req.params.id);
-  if (index === -1) return res.status(404).json({ ok: false, error: '评论不存在' });
+  const comment = getComment(req.params.id);
+  if (!comment) return res.status(404).json({ ok: false, error: '评论不存在' });
 
-  const comment = store.comments[index];
   if (comment.userId !== req.user.id) {
     return res.status(403).json({ ok: false, error: '只能删除自己的评论' });
   }
 
-  store.comments.splice(index, 1);
-  writeStore(store);
+  removeComment(comment.id);
   res.json({
     ok: true,
     deleted: comment.id,
-    total: countComments(store.comments, comment.gameId)
+    total: commentCount(comment.gameId)
   });
 });
 
 // 文件树（支持 ?v= 指定版本）
 app.get('/api/games/:id/tree', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
   const version = pickVersion(project, req.query.v);
@@ -1007,7 +1213,7 @@ app.get('/api/games/:id/tree', (req, res) => {
 
 // 文件内容（支持 ?v=）
 app.get('/api/games/:id/blob', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
   const version = pickVersion(project, req.query.v);
@@ -1067,7 +1273,7 @@ app.get('/api/games/:id/blob', (req, res) => {
 
 // README（支持 ?v=）
 app.get('/api/games/:id/readme', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
   const version = pickVersion(project, req.query.v);
@@ -1101,7 +1307,7 @@ app.get('/api/games/:id/readme', (req, res) => {
 
 // 下载指定版本的源码（adm-zip 动态打包）
 app.get('/api/games/:id/download', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
   const version = pickVersion(project, req.query.v);
@@ -1141,29 +1347,17 @@ app.get('/api/games/:id/download', (req, res) => {
 
 // 删除项目（登录 + 本人）
 app.delete('/api/games/:id', requireAuth, (req, res) => {
-  const list = readProjects();
-  const index = list.findIndex((g) => g.id === req.params.id);
-  if (index === -1) return res.status(404).json({ ok: false, error: '项目不存在' });
+  const project = getGame(req.params.id);
+  if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
-  const project = list[index];
   const isOwner = project.userId === req.user.id;
   const isOwnerless = !project.userId;
   if (!isOwner && !isOwnerless) {
     return res.status(403).json({ ok: false, error: '只能删除自己上传的项目' });
   }
 
-  list.splice(index, 1);
-  writeProjects(list);
-
-  // 级联清掉这个项目的 Star 和评论
-  try {
-    const store = readStore();
-    store.stars = store.stars.filter((s) => s.gameId !== project.id);
-    store.comments = store.comments.filter((c) => c.gameId !== project.id);
-    writeStore(store);
-  } catch (e) {
-    console.error('[delete] 清理社交数据失败:', e.message);
-  }
+  // 一行删除：game_versions / stars / comments 由外键级联清理
+  deleteGame(project.id);
 
   try {
     if (project.type === 'zip') {
@@ -1186,8 +1380,7 @@ const MAX_EDIT_BYTES = 2 * 1024 * 1024; // 单个文件最多 2MB 文本
 
 // 取出可编辑的项目 + 版本；不满足条件时直接写响应并返回 null
 function editableTarget(req, res) {
-  const store = readStore();
-  const project = store.games.find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) {
     res.status(404).json({ ok: false, error: '项目不存在' });
     return null;
@@ -1207,7 +1400,7 @@ function editableTarget(req, res) {
     res.status(404).json({ ok: false, error: '版本文件已丢失' });
     return null;
   }
-  return { store, project, version };
+  return { project, version };
 }
 
 // 归一化用户传来的相对路径，挡住 ../、绝对路径、隐藏文件
@@ -1303,7 +1496,7 @@ function refreshVersionMeta(project, version) {
 app.put('/api/games/:id/file', requireAuth, (req, res) => {
   const target = editableTarget(req, res);
   if (!target) return;
-  const { store, project, version } = target;
+  const { project, version } = target;
 
   const normalized = normalizeEditPath(req.body.path);
   if (normalized.error) return res.status(400).json({ ok: false, error: normalized.error });
@@ -1324,7 +1517,7 @@ app.put('/api/games/:id/file', requireAuth, (req, res) => {
 
     refreshVersionMeta(project, version);
     project.updatedAt = new Date().toISOString();
-    writeStore(store);
+    saveGame(project);
 
     res.json({
       ok: true,
@@ -1344,7 +1537,7 @@ app.put('/api/games/:id/file', requireAuth, (req, res) => {
 app.post('/api/games/:id/file', requireAuth, (req, res) => {
   const target = editableTarget(req, res);
   if (!target) return;
-  const { store, project, version } = target;
+  const { project, version } = target;
 
   const normalized = normalizeEditPath(req.body.path);
   if (normalized.error) return res.status(400).json({ ok: false, error: normalized.error });
@@ -1359,7 +1552,7 @@ app.post('/api/games/:id/file', requireAuth, (req, res) => {
 
     refreshVersionMeta(project, version);
     project.updatedAt = new Date().toISOString();
-    writeStore(store);
+    saveGame(project);
 
     res.json({
       ok: true,
@@ -1377,7 +1570,7 @@ app.post('/api/games/:id/file', requireAuth, (req, res) => {
 app.delete('/api/games/:id/file', requireAuth, (req, res) => {
   const target = editableTarget(req, res);
   if (!target) return;
-  const { store, project, version } = target;
+  const { project, version } = target;
 
   const rawPath = req.body ? req.body.path : req.query.path;
   const normalized = normalizeEditPath(rawPath);
@@ -1395,7 +1588,7 @@ app.delete('/api/games/:id/file', requireAuth, (req, res) => {
 
     refreshVersionMeta(project, version);
     project.updatedAt = new Date().toISOString();
-    writeStore(store);
+    saveGame(project);
 
     res.json({
       ok: true,
@@ -1424,13 +1617,13 @@ app.get('/stars', (req, res) =>
 );
 
 app.get('/g/:id', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).send('项目不存在');
   res.sendFile(path.join(ROOT, 'public', 'game.html'));
 });
 
 app.get('/g/:id/blob/*', (req, res) => {
-  const project = readProjects().find((g) => g.id === req.params.id);
+  const project = getGame(req.params.id);
   if (!project) return res.status(404).send('项目不存在');
   res.sendFile(path.join(ROOT, 'public', 'code.html'));
 });
@@ -1448,8 +1641,7 @@ app.use('/play', (req, res) => {
   const id = segments[0];
   let rest = segments.slice(1);
 
-  const list = readProjects();
-  const project = list.find((g) => g.id === id);
+  const project = getGame(id);
   if (!project) return res.status(404).send('项目不存在');
 
   let version;
@@ -1465,9 +1657,7 @@ app.use('/play', (req, res) => {
 
   const bump = () => {
     try {
-      const target = list.find((g) => g.id === id);
-      target.plays = (target.plays || 0) + 1;
-      writeProjects(list);
+      bumpPlays(id); // UPDATE games SET plays = plays + 1，原子累加
     } catch (e) {
       console.error('[play] 写回游玩次数失败:', e.message);
     }

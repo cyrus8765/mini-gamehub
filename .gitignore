@@ -3,6 +3,9 @@ uploads/*
 !uploads/.gitkeep
 data.json
 users.json
+database.db
+database.db-wal
+database.db-shm
 .jwt-secret
 npm-debug.log*
 .DS_Store

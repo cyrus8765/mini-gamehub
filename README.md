@@ -1,11 +1,11 @@
 # Mini GameHub
 
-**当前版本：v2.0.0**  
+**当前版本：v2.1.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行。
 
-- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken
+- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
-- 存储：元数据 `data.json` / `users.json`，项目文件在 `uploads/`，不上数据库
+- 存储：元数据全部落在 **SQLite（`database.db`，better-sqlite3）**，项目文件仍在 `uploads/`
 - 端口：3000
 
 ## 启动
@@ -16,6 +16,18 @@ npm start
 ```
 
 打开 http://localhost:3000 。
+
+首次启动会自动创建 `database.db` 并建表，无需手动初始化。
+
+### 从老的 JSON 数据迁移（可选）
+
+```bash
+node migrate.js            # 把 data.json / users.json 增量导入 SQLite（可重复执行，已存在的跳过）
+node migrate.js --dry      # 只统计条数，不写库
+node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用）
+```
+
+迁移完把 `data.json` / `users.json` 删掉即可，服务运行时已完全不读它们。
 
 ## 功能
 
@@ -84,29 +96,34 @@ npm start
 - 文件编辑路径做双重校验：`normalizeEditPath()` 先挡 `..`、绝对路径、隐藏文件，`safeJoin()` 再确认最终绝对路径没跑出 `uploads/<id>/v<n>/`
 - 在线编辑单文件上限 2MB，请求体超限返回 413 JSON（不吐 HTML 错误页）
 
-## 数据结构
+## 数据结构（SQLite）
 
-`data.json` 是一个对象，三个集合分开存：
+`database.db` 五张表，`uploads/` 里只放项目文件：
 
-```json
-{
-  "games": [{ "id": "...", "name": "...", "versions": [] }],
-  "stars": [{ "userId": "u_x", "gameId": "g_y" }],
-  "comments": [
-    { "id": "c_x", "gameId": "g_y", "userId": "u_x", "username": "alice", "content": "…", "createdAt": "…" }
-  ]
-}
-```
+| 表 | 字段 | 说明 |
+| --- | --- | --- |
+| `users` | `id` PK, `username` UNIQUE(NOCASE), `password`, `createdAt` | `password` 存 bcrypt 哈希 |
+| `games` | `id` PK, `name`, `description`, `cover`, `tags`, `type`, `userId`, `author`, `plays`, `entry`, `size`, `fileCount`, `currentVersion`, `createdAt`, `updatedAt` | `tags` 逗号分隔；`type` = `zip` / `single` |
+| `game_versions` | `id` PK, `gameId` FK, `version`, `entry`, `dir`, `file`, `size`, `fileCount`, `createdAt`，`UNIQUE(gameId, version)` | `dir` 是 `uploads/` 下相对目录，`file` 是单文件项目的文件名 |
+| `stars` | `userId` + `gameId` 联合主键, `createdAt` | 删项目级联清 |
+| `comments` | `id` PK, `gameId` FK, `userId`, `username`, `content`, `createdAt` | 删项目级联清 |
 
-老版本 `data.json` 是纯数组，第一次写入时会自动升级成上面的结构，不用手动迁移。
+外键全部 `ON DELETE CASCADE`，删一个项目自动清掉它的版本、Star 和评论；`journal_mode=WAL`，读写并发更稳。
+
+## 数据访问约定
+
+- 所有 SQL 都是 `better-sqlite3` 的 `prepare()` 预编译语句 + 命名参数，杜绝字符串拼接注入
+- 列表类接口用 `GROUP BY` 一次性算出全站 star / 评论数（`viewsWithSocial()`），不做 N+1 查询
+- 上传、发布新版本在事务里写 `games` + `game_versions`，不会出现“有项目没版本”的半截数据
+- 游玩次数用 `UPDATE games SET plays = plays + 1` 原子累加，不再整表读改写
 
 ## 目录结构
 
 ```
 mini-gamehub/
-  server.js            # 接口 + 解压 + 静态托管
-  data.json            # 项目元数据 + stars + comments
-  users.json           # 用户（bcrypt 哈希）
+  server.js            # 接口 + SQLite 数据层 + 解压 + 静态托管
+  migrate.js           # data.json / users.json → SQLite 迁移脚本
+  database.db          # SQLite 数据库（自动创建，已 gitignore）
   .jwt-secret          # 自动生成的 JWT 密钥（不入库）
   uploads/
     <projectId>/v1/    # zip 项目某个版本的解压目录
@@ -125,14 +142,16 @@ mini-gamehub/
 
 ## 已知取舍
 
-- `data.json` 同步读写，单机够用，多人并发写没加锁（每次写前重读一次，降低互相覆盖的概率，但撑不住高并发）
+- SQLite 单文件、WAL 模式，单机几千并发读没问题；写是串行的但 `better-sqlite3` 是同步 API，单进程内不会互相覆盖
+- 备份就是拷 `database.db`（含 `-wal` / `-shm` 时建议先停服务，或用 `sqlite3 database.db ".backup backup.db"`）
 - 在线预览是同源静态托管，项目里的脚本能跑在本站域下；要更严格隔离需要独立域名或 sandbox iframe
 - 老数据（只有 `file` 字段的单 html 记录）自动识别为 `type: single`，无需迁移；没有 `versions` 的老记录会被自动补成 v1
-- 版本目录不清理，历史版本会一直占磁盘，需要的话手动删 `uploads/<id>/v<n>` 并从 `data.json` 去掉对应项
+- 版本目录不清理，历史版本会一直占磁盘，需要的话手动删 `uploads/<id>/v<n>` 并删掉对应 `game_versions` 行
 - 上传的 zip 原件不留存，下载时按当前/指定版本目录重新打包
 
 ## 版本历史
 
+- **v2.1.0**：数据层从 `data.json` / `users.json` 全量迁移到 SQLite（better-sqlite3），users / games / game_versions / stars / comments 五张表、外键级联、WAL；所有读写改用 prepared statement；新增 `migrate.js` 一键导入老数据；接口返回结构保持不变，前端零改动
 - **v2.0.0**：在线代码编辑（CodeMirror 5，保存 / 新建 / 删除文件，仅作者，防目录穿越，预览自动绕缓存）；Star 与评论；`/api/version`
 - **v1.4.0**：仓库版本管理（`versions` 数组、`uploads/<id>/v<n>/`、版本切换、按版本打包下载、`?update=<id>` 发新版本）
 - **v1.3.0**：GitHub 式项目托管（ZIP 多文件、文件树、README 渲染、代码高亮、静态在线预览、Zip Slip 防护）

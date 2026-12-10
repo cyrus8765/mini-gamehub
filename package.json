@@ -1,6 +1,6 @@
 {
   "name": "mini-gamehub",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "description": "HTML5 项目托管平台：单文件/ZIP 多文件上传、版本管理、文件树与 README、在线预览、账号系统、Star 与评论、CodeMirror 在线编辑",
   "main": "server.js",
@@ -11,6 +11,7 @@
     "@highlightjs/cdn-assets": "^11.12.0",
     "adm-zip": "^0.6.1",
     "bcryptjs": "^3.0.3",
+    "better-sqlite3": "^13.2.0",
     "codemirror": "^5.65.16",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.3",
