@@ -1,0 +1,14 @@
+{
+  "name": "mini-gamehub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HTML5 小游戏发布平台（最小可运行版）",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "multer": "^1.4.5-lts.1"
+  }
+}
