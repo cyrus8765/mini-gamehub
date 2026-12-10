@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>连点挑战 · GameHub SDK 示例</title>
+<style>
+  :root { --brand: #3370ff; --ink: #1f2329; --muted: #8a919c; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    padding: 20px; background: radial-gradient(120% 100% at 50% 0%, #1b2a4a 0%, #0d1420 60%);
+    color: #eef2f8; font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  .app { width: 100%; max-width: 560px; }
+  h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .5px; }
+  .sub { color: #93a3bd; font-size: 13px; margin-bottom: 18px; }
+  .board {
+    background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); border-radius: 16px;
+    padding: 16px; backdrop-filter: blur(8px);
+  }
+  .hud { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .hud .box { flex: 1; text-align: center; background: rgba(255,255,255,.05); border-radius: 12px; padding: 8px; }
+  .hud .num { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hud .lbl { font-size: 11px; color: var(--muted); }
+  .stage { position: relative; height: 240px; border-radius: 14px; overflow: hidden; background: rgba(255,255,255,.04); }
+  #tap {
+    position: absolute; inset: 0; width: 100%; height: 100%; border: 0; cursor: pointer;
+    background: transparent; color: #fff; font-size: 15px; font-weight: 600;
+    display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 6px;
+    transition: background .12s ease;
+  }
+  #tap:active { background: rgba(51,112,255,.22); }
+  #tap .big { font-size: 40px; }
+  #tap:disabled { cursor: default; color: #93a3bd; }
+  .row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button.btn {
+    border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-size: 13px; font-weight: 600;
+    background: var(--brand); color: #fff; cursor: pointer;
+  }
+  button.btn.ghost { background: rgba(255,255,255,.1); color: #dbe4f3; }
+  button.btn:disabled { opacity: .5; cursor: not-allowed; }
+  .status { margin-top: 10px; font-size: 12px; color: #9fb0cc; min-height: 18px; }
+  .status.err { color: #ff9c8a; }
+  h2 { font-size: 13px; color: #9fb0cc; margin: 18px 0 8px; font-weight: 600; letter-spacing: .5px; }
+  ol.rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  ol.rank li {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-radius: 10px;
+    background: rgba(255,255,255,.04); font-size: 13px;
+  }
+  ol.rank li.me { background: rgba(51,112,255,.18); box-shadow: inset 0 0 0 1px rgba(51,112,255,.5); }
+  ol.rank .rk { width: 22px; color: #93a3bd; font-variant-numeric: tabular-nums; }
+  ol.rank .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  ol.rank .sc { font-weight: 700; font-variant-numeric: tabular-nums; }
+  .empty { color: #7f8ca0; font-size: 12px; padding: 6px 2px; }
+  .howto { margin-top: 16px; font-size: 12px; color: #7f8ca0; line-height: 1.8; }
+  .howto code { background: rgba(255,255,255,.08); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>连点挑战</h1>
+  <div class="sub">10 秒内点击尽可能多次 · 分数自动上云排行榜</div>
+
+  <div class="board">
+    <div class="hud">
+      <div class="box"><div class="num" id="score">0</div><div class="lbl">本次得分</div></div>
+      <div class="box"><div class="num" id="time">10.0</div><div class="lbl">剩余秒数</div></div>
+      <div class="box"><div class="num" id="best">-</div><div class="lbl">我的纪录</div></div>
+    </div>
+
+    <div class="stage">
+      <button id="tap" type="button">
+        <span class="big">👆</span>
+        <span id="tapText">点我开始</span>
+      </button>
+    </div>
+
+    <div class="row">
+      <button class="btn" id="startBtn" type="button">开始挑战</button>
+      <button class="btn ghost" id="refreshBtn" type="button">刷新榜单</button>
+    </div>
+    <div class="status" id="status"></div>
+
+    <h2>TOP 10 排行榜</h2>
+    <ol class="rank" id="rank"><li class="empty">还没有人上榜，来做第一个</li></ol>
+  </div>
+
+  <div class="howto">
+    这个页面就是 SDK 的最小示例：<br />
+    <code>GameHub.submitScore(分数)</code> 提交最好成绩 ·
+    <code>GameHub.getLeaderboard(10)</code> 拉榜单 ·
+    <code>GameHub.onLeaderboard(cb)</code> 有人刷新分数时实时更新<br />
+    提交分数需要登录：游戏页与主站同源时会自动读取 <code>localStorage.gamehub_token</code>。
+  </div>
+</div>
+
+<!-- 平台会自动注入这一行；自己写着也能跑（SDK 做了防重复加载） -->
+<script src="/sdk/gamehub-sdk.js"></script>
+<script>
+(function () {
+  var DURATION = 10000;
+  var scoreEl = document.getElementById('score');
+  var timeEl = document.getElementById('time');
+  var bestEl = document.getElementById('best');
+  var tap = document.getElementById('tap');
+  var tapText = document.getElementById('tapText');
+  var startBtn = document.getElementById('startBtn');
+  var refreshBtn = document.getElementById('refreshBtn');
+  var statusEl = document.getElementById('status');
+  var rankEl = document.getElementById('rank');
+
+  var clicks = 0;
+  var running = false;
+  var startedAt = 0;
+  var timer = null;
+
+  GameHub.init();
+
+  function setStatus(text, isErr) {
+    statusEl.textContent = text || '';
+    statusEl.className = 'status' + (isErr ? ' err' : '');
+  }
+
+  function renderRank(top, me) {
+    if (!top || !top.length) {
+      rankEl.innerHTML = '<li class="empty">还没有人上榜，来做第一个</li>';
+      return;
+    }
+    rankEl.innerHTML = top.map(function (row) {
+      var mine = me && me.username === row.username;
+      return '<li class="' + (mine ? 'me' : '') + '">' +
+        '<span class="rk">#' + row.rank + '</span>' +
+        '<span class="nm">' + escapeHtml(row.username) + '</span>' +
+        '<span class="sc">' + Number(row.score).toLocaleString() + '</span>' +
+        '</li>';
+    }).join('');
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function loadBoard() {
+    GameHub.getLeaderboard(10).then(function (res) {
+      if (!res || !res.ok) {
+        setStatus('榜单加载失败：' + ((res && res.error) || '未知错误'), true);
+        return;
+      }
+      renderRank(res.top, res.me);
+    });
+  }
+
+  function loadBest() {
+    if (!GameHub.isLoggedIn()) {
+      bestEl.textContent = '-';
+      setStatus('未登录：可以玩，但分数不会上榜（去主站登录后回来）');
+      return;
+    }
+    GameHub.getMyBest().then(function (res) {
+      if (res && res.ok && res.me) {
+        bestEl.textContent = Number(res.me.score).toLocaleString();
+      }
+    });
+  }
+
+  function tick() {
+    var left = Math.max(0, DURATION - (Date.now() - startedAt));
+    timeEl.textContent = (left / 1000).toFixed(1);
+    if (left <= 0) finish();
+  }
+
+  function start() {
+    if (running) return;
+    running = true;
+    clicks = 0;
+    scoreEl.textContent = '0';
+    startedAt = Date.now();
+    tap.disabled = false;
+    tapText.textContent = '连点！';
+    startBtn.disabled = true;
+    setStatus('计时中…');
+    timer = setInterval(tick, 50);
+  }
+
+  function finish() {
+    running = false;
+    clearInterval(timer);
+    tap.disabled = true;
+    tapText.textContent = '再来一局';
+    startBtn.disabled = false;
+    timeEl.textContent = '0.0';
+    setStatus('本局 ' + clicks + ' 分，正在提交…');
+
+    GameHub.submitScore(clicks).then(function (res) {
+      if (!res || !res.ok) {
+        setStatus('提交失败：' + ((res && res.error) || '未知错误'), true);
+        return;
+      }
+      bestEl.textContent = Number(res.best).toLocaleString();
+      setStatus(
+        (res.improved ? '🎉 新纪录！' : '本局没超过纪录') +
+        ' 历史最高 ' + res.best + ' 分 · 当前排名 #' + res.rank
+      );
+      loadBoard();
+    });
+  }
+
+  tap.addEventListener('click', function () {
+    if (!running) { start(); return; }
+    clicks += 1;
+    scoreEl.textContent = clicks;
+  });
+  startBtn.addEventListener('click', start);
+  refreshBtn.addEventListener('click', loadBoard);
+
+  // 别人刷新分数时实时更新榜单
+  GameHub.onLeaderboard(function (payload) {
+    if (payload && payload.top) renderRank(payload.top, null);
+  });
+  GameHub.onScore(function (res) {
+    if (res && res.rank) setStatus('已提交，当前排名 #' + res.rank);
+  });
+
+  loadBoard();
+  loadBest();
+})();
+</script>
+</body>
+</html>
