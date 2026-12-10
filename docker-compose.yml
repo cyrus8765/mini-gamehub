@@ -1,0 +1,96 @@
+# =============================================================================
+# Mini GameHub 生产编排：Nginx（80/443） + Node 应用（3000） + SQLite 数据卷
+#
+# 启动：docker compose up -d --build
+# 日志：docker compose logs -f app
+# 停止：docker compose down（数据卷保留；加 -v 才会删数据，慎用）
+# =============================================================================
+
+name: mini-gamehub
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mini-gamehub:2.8.0
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      # 容器内固定值，覆盖 .env.production 里可能写错的值
+      NODE_ENV: production
+      PORT: "3000"
+      DATA_DIR: /data
+    volumes:
+      # SQLite（database.db + WAL）、uploads/、.jwt-secret 全部落在这个卷里
+      - app-data:/data
+    expose:
+      - "3000"
+    # 不映射宿主端口：外部只能经 Nginx 进来
+    networks:
+      - backend
+    # 上传最大 50MB + 解压，给足时间；AI 生成长请求的超时在 Nginx 侧放宽
+    stop_grace_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:size=256m,mode=1777
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./deploy/nginx/snippets:/etc/nginx/snippets:ro
+      # 代理缓存（/play、静态资源）落卷，避免容器重建后缓存全丢
+      - nginx-cache:/var/cache/nginx
+      # Let's Encrypt 证书与 ACME 校验目录，certbot 容器共用
+      - certbot-conf:/etc/letsencrypt
+      - certbot-www:/var/www/certbot
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # 只跑一次：申请 / 续期证书。deploy/init-letsencrypt.sh 会调用它
+  certbot:
+    image: certbot/certbot:latest
+    profiles: ["tools"]
+    volumes:
+      - certbot-conf:/etc/letsencrypt
+      - certbot-www:/var/www/certbot
+    entrypoint: ["certbot"]
+
+volumes:
+  app-data:
+  nginx-cache:
+  certbot-conf:
+  certbot-www:
+
+networks:
+  backend:
+    driver: bridge

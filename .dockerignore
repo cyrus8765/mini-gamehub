@@ -1,0 +1,26 @@
+# 构建上下文瘦身：这些都不该进镜像
+.git
+.gitignore
+.github
+node_modules
+npm-debug.log*
+*.log
+database.db
+database.db-shm
+database.db-wal
+data
+uploads
+_s3run.js
+*.md
+!README.md
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode
+.idea
+deploy
+backup
+*.sqlite
+*.db
