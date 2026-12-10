@@ -3,98 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>作品详情 · Mini GameHub</title>
+  <title>仓库 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
   <style>
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      padding: 24px 16px 64px;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: #f5f6f8;
-      color: #1f2329;
-      line-height: 1.65;
-    }
-    .wrap { max-width: 860px; margin: 0 auto; }
-    .back { font-size: 13px; color: #7a828c; text-decoration: none; }
-    .back:hover { color: #3370ff; }
-    .card {
-      background: #fff;
-      border: 1px solid #e5e6eb;
-      border-radius: 12px;
-      overflow: hidden;
-      margin-top: 12px;
-    }
-    .cover {
-      position: relative;
-      width: 100%;
-      aspect-ratio: 16 / 7;
-      background: linear-gradient(135deg, #dbe4ff, #eef1f7);
-      overflow: hidden;
-    }
-    .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
-    .cover .letter {
-      position: absolute;
-      inset: 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-size: 52px;
-      font-weight: 700;
-      color: #6b7ba8;
-    }
-    .body { padding: 22px; }
-    h1 { font-size: 22px; margin: 0 0 6px; word-break: break-all; }
-    .meta { font-size: 13px; color: #7a828c; display: flex; flex-wrap: wrap; gap: 14px; }
-    .tags { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
-    .tag {
-      font-size: 12px;
-      color: #3370ff;
-      background: #f0f4ff;
-      border: 1px solid #dbe4ff;
-      padding: 2px 10px;
-      border-radius: 999px;
-    }
-    .desc {
-      margin: 14px 0 0;
-      font-size: 14px;
-      color: #4e5969;
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-    .desc.empty-desc { color: #9aa1ab; }
-    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 10px 20px;
-      border-radius: 8px;
-      font-size: 14px;
-      cursor: pointer;
-      text-decoration: none;
-      border: 1px solid transparent;
-      font-family: inherit;
-    }
-    .btn-primary { background: #3370ff; color: #fff; }
-    .btn-primary:hover { background: #2860e1; }
-    .btn-ghost { background: #fff; color: #4e5969; border-color: #d9dce1; }
-    .btn-ghost:hover { border-color: #3370ff; color: #3370ff; }
-    .embed { margin-top: 24px; }
-    .embed h2 { font-size: 14px; margin: 0 0 8px; }
-    .embed textarea {
-      width: 100%;
-      min-height: 96px;
-      padding: 10px 12px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 12px;
-      color: #4e5969;
-      background: #f7f8fa;
-      border: 1px solid #e5e6eb;
-      border-radius: 8px;
-      resize: vertical;
-      outline: none;
-    }
-    .hint { font-size: 12px; color: #9aa1ab; margin-top: 6px; }
     .toast {
       position: fixed;
       left: 50%;
@@ -108,56 +19,155 @@
       opacity: 0;
       pointer-events: none;
       transition: opacity .2s, transform .2s;
+      z-index: 50;
     }
     .toast.show { opacity: .94; transform: translateX(-50%) translateY(0); }
-    .state { font-size: 14px; color: #7a828c; padding: 40px 0; text-align: center; }
+
+    .version-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 4px;
+      font-size: 13px;
+      color: #4e5969;
+    }
+    .version-bar select {
+      padding: 6px 10px;
+      border: 1px solid #d9dce1;
+      border-radius: 6px;
+      background: #fff;
+      font-family: inherit;
+      font-size: 13px;
+      color: #1f2329;
+      outline: none;
+    }
+    .version-bar select:focus { border-color: #3370ff; }
+    .version-note { font-size: 12px; color: #9aa1ab; }
   </style>
 </head>
 <body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
   <div class="wrap">
-    <a class="back" href="/">← 返回作品列表</a>
+    <div id="loading" class="empty" style="padding:30px 0">加载中…</div>
 
-    <div id="loading" class="state">加载中…</div>
-
-    <div class="card" id="card" style="display:none">
-      <div class="cover" id="cover">
-        <span class="letter" id="coverLetter">?</span>
+    <!-- 仓库头部 -->
+    <div class="repo-head" id="repoHead" style="display:none">
+      <h1 class="repo-title" id="repoName">—</h1>
+      <div class="repo-meta">
+        <span id="repoBadge">项目</span>
+        <span id="repoAuthor">作者：匿名</span>
+        <span id="repoPlays">▶ 0 次游玩</span>
+        <span id="repoSize"></span>
       </div>
-      <div class="body">
-        <h1 id="title">—</h1>
-        <div class="meta">
-          <span id="author">作者：匿名</span>
-          <span id="plays">▶ 0 次游玩</span>
-        </div>
-        <div class="tags" id="tags"></div>
-        <p class="desc" id="desc"></p>
 
-        <div class="actions">
-          <a class="btn btn-primary" id="playBtn" href="#" target="_blank" rel="noopener">开始游戏</a>
-          <button class="btn btn-ghost" type="button" id="copyLinkBtn">复制链接</button>
-        </div>
+      <div class="version-bar">
+        <label for="versionSelect">版本</label>
+        <select id="versionSelect"></select>
+        <span class="version-note" id="versionNote"></span>
+      </div>
 
-        <div class="embed">
-          <h2>iframe 嵌入代码</h2>
-          <textarea id="embedCode" readonly rows="4"></textarea>
-          <div class="hint">把这段代码贴到任何支持 HTML 的页面里，就能内嵌运行这个游戏。</div>
-          <div class="actions" style="margin-top:10px">
-            <button class="btn btn-ghost" type="button" id="copyEmbedBtn">复制嵌入代码</button>
-          </div>
+      <p class="repo-desc" id="repoDesc"></p>
+
+      <div class="repo-actions">
+        <button class="star-btn" type="button" id="starBtn">
+          <span id="starIcon">☆</span>
+          <span id="starLabel">Star</span>
+          <span class="star-count" id="starCount">0</span>
+        </button>
+        <a class="btn btn-primary" id="runBtn" href="#" target="_blank" rel="noopener">在线运行</a>
+        <a class="btn" id="downloadBtn" href="#">下载源码 .zip</a>
+        <a class="btn" id="newVersionBtn" href="#" style="display:none">发布新版本</a>
+        <button class="btn" type="button" id="copyLinkBtn">复制链接</button>
+      </div>
+    </div>
+
+    <!-- 文件树 + README -->
+    <div class="repo-layout" id="repoLayout" style="display:none">
+      <div class="panel">
+        <div class="panel-head">
+          <span>文件</span>
+          <span class="mini-group">
+            <button class="btn btn-mini" type="button" id="newFileBtn" style="display:none">＋ 新建文件</button>
+            <span id="fileCount">0 个文件</span>
+          </span>
+        </div>
+        <div class="panel-body">
+          <ul class="tree" id="tree"></ul>
+          <div class="empty" id="treeEmpty" style="display:none">目录为空</div>
         </div>
       </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <span id="readmeTitle">README</span>
+          <a id="readmeLink" href="#" style="display:none;color:#3370ff;text-decoration:none;font-size:12px">查看原文</a>
+        </div>
+        <div class="markdown-body" id="readme"></div>
+        <div class="empty-readme" id="noReadme" style="display:none">
+          这个版本没有 README.md，点左边的文件名就能浏览源码
+        </div>
+      </div>
+    </div>
+
+    <!-- 在线编辑器 -->
+    <div class="card editor-card" id="editorCard" style="display:none">
+      <div class="editor-head">
+        <div class="editor-path" id="editorPath">—</div>
+        <div class="editor-btns">
+          <button class="btn btn-primary" type="button" id="saveFileBtn" style="display:none">保存代码</button>
+          <button class="btn" type="button" id="deleteFileBtn" style="display:none">删除文件</button>
+          <button class="btn" type="button" id="closeEditorBtn">关闭</button>
+        </div>
+      </div>
+      <div class="editor-host">
+        <textarea id="editorArea" spellcheck="false"></textarea>
+      </div>
+      <div class="editor-note" id="editorNote">点左侧文件名开始编辑</div>
+    </div>
+
+    <!-- 评论区 -->
+    <div class="card comments-card" id="commentsCard" style="display:none">
+      <div class="section-head">
+        <h2>评论 <span id="commentTotal">0</span></h2>
+      </div>
+
+      <form class="comment-form" id="commentForm">
+        <textarea id="commentInput" maxlength="500" placeholder="说点什么…（最多 500 字）"></textarea>
+        <div class="comment-form-bar">
+          <span class="comment-login-tip" id="commentHint"></span>
+          <button class="btn btn-primary" type="submit" id="commentSubmit" style="display:none">发表评论</button>
+        </div>
+      </form>
+
+      <ul class="comment-list" id="commentList"></ul>
+      <div class="comment-empty" id="commentEmpty" style="display:none">还没有评论，来抢沙发</div>
     </div>
   </div>
 
   <div class="toast" id="toast"></div>
 
+  <script src="/app.js"></script>
   <script>
-    // 从 /g/<id> 里取 id
-    const gameId = decodeURIComponent(location.pathname.replace(/^\/g\//, '').replace(/\/$/, ''));
+    // 地址形如 /g/<id>?v=2
+    const projectId = decodeURIComponent(
+      location.pathname.replace(/^\/g\//, '').replace(/\/$/, '').split('/')[0]
+    );
+    const query = new URLSearchParams(location.search);
+    let activeVersion = query.get('v') || '';
 
-    const cardEl = document.getElementById('card');
-    const loadingEl = document.getElementById('loading');
+    const navEl = document.getElementById('nav');
     const toastEl = document.getElementById('toast');
+    const treeEl = document.getElementById('tree');
+    const versionSelect = document.getElementById('versionSelect');
+
+    let game = null;
+    let me = null;
+    let canEdit = false; // 当前用户是不是这个项目的作者（决定能否编辑文件）
 
     let toastTimer = null;
     function toast(text) {
@@ -167,7 +177,7 @@
       toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1600);
     }
 
-    async function copyText(text, okText) {
+    async function copyText(text) {
       try {
         if (navigator.clipboard && window.isSecureContext) {
           await navigator.clipboard.writeText(text);
@@ -181,86 +191,810 @@
           document.execCommand('copy');
           ta.remove();
         }
-        toast(okText || '已复制');
+        toast('已复制');
       } catch (e) {
-        toast('复制失败，请手动选择文本复制');
+        toast('复制失败，请手动复制');
       }
     }
 
-    function render(game) {
-      document.title = game.name + ' · Mini GameHub';
-
-      document.getElementById('title').textContent = game.name;
-      document.getElementById('author').textContent = '作者：' + game.author;
-      document.getElementById('plays').textContent = '▶ ' + game.plays + ' 次游玩';
-
-      // 封面
-      const coverEl = document.getElementById('cover');
-      const letterEl = document.getElementById('coverLetter');
-      letterEl.textContent = (game.name || '?').trim().charAt(0) || '?';
-      if (game.cover) {
-        const img = document.createElement('img');
-        img.alt = game.name;
-        img.src = game.cover;
-        img.onload = function () { letterEl.style.display = 'none'; };
-        img.onerror = function () { img.remove(); };
-        coverEl.appendChild(img);
-      }
-
-      // 标签
-      const tagsEl = document.getElementById('tags');
-      tagsEl.innerHTML = '';
-      (game.tags || []).forEach(function (tag) {
-        const span = document.createElement('span');
-        span.className = 'tag';
-        span.textContent = tag;
-        tagsEl.appendChild(span);
-      });
-
-      // 简介
-      const descEl = document.getElementById('desc');
-      if (game.description) {
-        descEl.textContent = game.description;
-      } else {
-        descEl.textContent = '作者还没有填写简介。';
-        descEl.classList.add('empty-desc');
-      }
-
-      // 开始游戏
-      const playUrl = location.origin + '/play/' + encodeURIComponent(game.id);
-      document.getElementById('playBtn').href = playUrl;
-
-      // 嵌入代码
-      const embed =
-        '<iframe src="' + playUrl + '" width="800" height="600" ' +
-        'style="border:1px solid #e5e6eb;border-radius:8px;max-width:100%" ' +
-        'allowfullscreen></iframe>';
-      document.getElementById('embedCode').value = embed;
-
-      // 复制链接：作品页地址
-      document.getElementById('copyLinkBtn').addEventListener('click', function () {
-        copyText(location.href, '作品链接已复制');
-      });
-      document.getElementById('copyEmbedBtn').addEventListener('click', function () {
-        copyText(embed, '嵌入代码已复制');
-      });
-
-      loadingEl.style.display = 'none';
-      cardEl.style.display = 'block';
+    function formatSize(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      return (n / 1024 / 1024).toFixed(1) + ' MB';
     }
 
-    async function load() {
+    function formatTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      const pad = (n) => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) +
+        ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+
+    function versionQuery() {
+      return activeVersion ? '?v=' + encodeURIComponent(activeVersion) : '';
+    }
+
+    // 运行按钮：每次点击都追加时间戳，避免浏览器/iframe 用旧缓存
+    function setRunBase(url) {
+      const btn = document.getElementById('runBtn');
+      btn.dataset.base = url;
+      btn.href = url;
+      btn.textContent = '在线运行';
+      btn.removeAttribute('disabled');
+    }
+
+    function openPreviewWithCacheBust() {
+      const btn = document.getElementById('runBtn');
+      if (btn.hasAttribute('disabled')) return null;
+      const base = btn.dataset.base;
+      if (!base) return null;
+      const url = base + (base.indexOf('?') >= 0 ? '&' : '?') + '_t=' + Date.now();
+      btn.href = url;
+      return url;
+    }
+
+    function blobHref(filePath) {
+      return '/g/' + encodeURIComponent(projectId) + '/blob/' +
+        String(filePath).split('/').map(encodeURIComponent).join('/') +
+        (activeVersion ? '?v=' + encodeURIComponent(activeVersion) : '');
+    }
+
+    // ---------- 文件树 ----------
+    function buildTreeItem(node, depth) {
+      const li = document.createElement('li');
+
+      if (node.type === 'dir') {
+        const row = document.createElement('div');
+        row.className = 'tree-item dir open';
+        row.style.paddingLeft = (depth * 12) + 'px';
+
+        const caret = document.createElement('span');
+        caret.className = 'caret';
+        caret.textContent = '▸';
+
+        const icon = document.createElement('span');
+        icon.className = 'icon';
+        icon.textContent = '📁';
+
+        const label = document.createElement('span');
+        label.textContent = node.name;
+
+        row.appendChild(caret);
+        row.appendChild(icon);
+        row.appendChild(label);
+
+        const sub = document.createElement('ul');
+        (node.children || []).forEach(function (child) {
+          sub.appendChild(buildTreeItem(child, depth + 1));
+        });
+
+        row.addEventListener('click', function () {
+          const opened = row.classList.toggle('open');
+          sub.style.display = opened ? 'block' : 'none';
+        });
+
+        li.appendChild(row);
+        li.appendChild(sub);
+        return li;
+      }
+
+      const link = document.createElement('a');
+      link.className = 'tree-item';
+      link.href = blobHref(node.path);
+      link.dataset.path = node.path;
+      link.style.paddingLeft = (depth * 12) + 'px';
+
+      // 点文件直接在右侧编辑器里打开，不再跳页；按住 ⌘/Ctrl 仍然可以新标签打开原代码页
+      link.addEventListener('click', function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        openEditor(node.path);
+      });
+
+      const icon = document.createElement('span');
+      icon.className = 'icon';
+      icon.textContent = '📄';
+
+      const label = document.createElement('span');
+      label.textContent = node.name;
+
+      const size = document.createElement('span');
+      size.className = 'tree-file-size';
+      size.textContent = formatSize(node.size);
+
+      link.appendChild(icon);
+      link.appendChild(label);
+      link.appendChild(size);
+
+      li.appendChild(link);
+      return li;
+    }
+
+    function renderTree(tree) {
+      treeEl.innerHTML = '';
+      if (!tree || !tree.length) {
+        document.getElementById('treeEmpty').style.display = 'block';
+        document.getElementById('fileCount').textContent = '0 个文件';
+        return;
+      }
+      document.getElementById('treeEmpty').style.display = 'none';
+      tree.forEach(function (node) {
+        treeEl.appendChild(buildTreeItem(node, 0));
+      });
+
+      let count = 0;
+      (function walk(nodes) {
+        nodes.forEach(function (n) {
+          if (n.type === 'file') count += 1;
+          if (n.children) walk(n.children);
+        });
+      })(tree);
+      document.getElementById('fileCount').textContent = count + ' 个文件';
+    }
+
+    // ---------- README ----------
+    async function loadReadme() {
+      const readmeEl = document.getElementById('readme');
+      const noReadme = document.getElementById('noReadme');
+      const link = document.getElementById('readmeLink');
+
+      readmeEl.innerHTML = '';
+      readmeEl.style.display = 'none';
+      noReadme.style.display = 'none';
+
       try {
-        const res = await fetch('/api/games/' + encodeURIComponent(gameId));
+        const res = await fetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/readme' + versionQuery()
+        );
         const data = await res.json();
-        if (!res.ok || !data.ok) throw new Error(data.error || '游戏不存在');
-        render(data.game);
+        if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
+
+        if (!data.exists) {
+          noReadme.style.display = 'block';
+          link.style.display = 'none';
+          return;
+        }
+        readmeEl.innerHTML = data.html || '';
+        readmeEl.style.display = 'block';
+        noReadme.style.display = 'none';
+
+        if (data.path) {
+          document.getElementById('readmeTitle').textContent =
+            data.path + ' @ v' + data.version;
+          link.href = blobHref(data.path);
+          link.style.display = 'inline';
+        }
       } catch (e) {
-        loadingEl.textContent = '加载失败：' + e.message;
+        noReadme.style.display = 'block';
+        noReadme.textContent = 'README 加载失败：' + e.message;
       }
     }
 
-    load();
+    // ---------- 版本切换 ----------
+    function renderVersionSelect() {
+      versionSelect.innerHTML = '';
+      const versions = (game.versions || []).slice().sort(function (a, b) {
+        return b.version - a.version;
+      });
+
+      versions.forEach(function (v) {
+        const opt = document.createElement('option');
+        opt.value = String(v.version);
+        opt.textContent =
+          'v' + v.version +
+          (v.version === game.currentVersion ? '（当前）' : '') +
+          ' · ' + formatTime(v.createdAt);
+        versionSelect.appendChild(opt);
+      });
+
+      const active = activeVersion ? Number(activeVersion) : game.currentVersion;
+      versionSelect.value = String(active);
+
+      const target = versions.find(function (v) { return v.version === active; });
+      if (target) {
+        document.getElementById('versionNote').textContent =
+          (target.entry ? '入口 ' + target.entry + ' · ' : '') +
+          formatSize(target.size) +
+          (target.version === game.currentVersion ? ' · 线上运行的就是这个版本' : ' · 仅浏览，不是线上版本');
+      }
+    }
+
+    async function applyVersion(version, pushState) {
+      activeVersion = version ? String(version) : '';
+
+      const url = '/g/' + encodeURIComponent(projectId) + versionQuery();
+      if (pushState) history.replaceState(null, '', url);
+
+      renderVersionSelect();
+
+      // 下载按钮跟版本走
+      document.getElementById('downloadBtn').href =
+        '/api/games/' + encodeURIComponent(projectId) + '/download' + versionQuery();
+
+      // 运行按钮：当前版本走 /play/<id>/，历史版本走 /play/<id>/v/<n>/
+      const runBtn = document.getElementById('runBtn');
+      const isCurrent = !activeVersion || Number(activeVersion) === game.currentVersion;
+      if (!game.hasPreview) {
+        runBtn.removeAttribute('href');
+        runBtn.removeAttribute('data-base');
+        runBtn.setAttribute('disabled', 'disabled');
+        runBtn.textContent = '无可运行入口';
+      } else if (isCurrent) {
+        setRunBase('/play/' + encodeURIComponent(projectId) + '/');
+      } else {
+        setRunBase('/play/' + encodeURIComponent(projectId) + '/v/' +
+          encodeURIComponent(activeVersion) + '/');
+      }
+
+      try {
+        const treeRes = await fetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/tree' + versionQuery()
+        );
+        const treeData = await treeRes.json();
+        if (treeRes.ok && treeData.ok) renderTree(treeData.tree || []);
+      } catch (e) {
+        treeEl.innerHTML = '';
+        document.getElementById('treeEmpty').style.display = 'block';
+        document.getElementById('treeEmpty').textContent = '文件树加载失败：' + e.message;
+      }
+
+      loadReadme();
+    }
+
+    versionSelect.addEventListener('change', function () {
+      const picked = Number(versionSelect.value);
+      const v = picked === game.currentVersion ? '' : String(picked);
+      applyVersion(v, true);
+    });
+
+    // 在线运行：a 标签正常新窗口打开，这里只把缓存参数挂上去
+    document.getElementById('runBtn').addEventListener('click', function () {
+      openPreviewWithCacheBust();
+    });
+
+    // ---------- Star ----------
+    let starBusy = false;
+
+    function loginUrl() {
+      return '/auth?next=' + encodeURIComponent(location.pathname + location.search);
+    }
+
+    function renderStar() {
+      const btn = document.getElementById('starBtn');
+      document.getElementById('starCount').textContent = game.starCount || 0;
+      document.getElementById('starIcon').textContent = game.starred ? '★' : '☆';
+      document.getElementById('starLabel').textContent = game.starred ? '已 Star' : 'Star';
+      btn.classList.toggle('starred', !!game.starred);
+      btn.title = me ? (game.starred ? '点击取消 Star' : '点击 Star') : '登录后才能 Star';
+    }
+
+    document.getElementById('starBtn').addEventListener('click', async function () {
+      if (!me) {
+        location.href = loginUrl();
+        return;
+      }
+      if (starBusy || !game) return;
+      starBusy = true;
+      const btn = document.getElementById('starBtn');
+      btn.disabled = true;
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/star',
+          { method: 'POST' }
+        );
+        const data = await res.json();
+        if (res.status === 401) {
+          location.href = loginUrl();
+          return;
+        }
+        if (!res.ok || !data.ok) throw new Error(data.error || '操作失败');
+        game.starred = data.starred;
+        game.starCount = data.starCount;
+        renderStar();
+        toast(data.starred ? '已 Star' : '已取消 Star');
+      } catch (e) {
+        toast('操作失败：' + e.message);
+      } finally {
+        starBusy = false;
+        btn.disabled = false;
+      }
+    });
+
+    // ---------- 评论区 ----------
+    const commentListEl = document.getElementById('commentList');
+    const commentTotalEl = document.getElementById('commentTotal');
+    const commentEmptyEl = document.getElementById('commentEmpty');
+    const commentFormEl = document.getElementById('commentForm');
+    const commentInputEl = document.getElementById('commentInput');
+    const commentSubmitEl = document.getElementById('commentSubmit');
+    const commentHintEl = document.getElementById('commentHint');
+
+    function renderComments(list) {
+      commentListEl.innerHTML = '';
+      commentTotalEl.textContent = list.length;
+      commentEmptyEl.style.display = list.length ? 'none' : 'block';
+
+      list.forEach(function (c) {
+        const li = document.createElement('li');
+        li.className = 'comment-item';
+
+        const avatar = document.createElement('div');
+        avatar.className = 'comment-avatar';
+        avatar.textContent = (String(c.username || '匿').trim().charAt(0) || '匿');
+
+        const main = document.createElement('div');
+        main.className = 'comment-main';
+
+        const head = document.createElement('div');
+        head.className = 'comment-head';
+
+        const user = document.createElement('span');
+        user.className = 'comment-user';
+        user.textContent = c.username || '匿名'; // textContent 渲染，天然防 XSS
+
+        const time = document.createElement('span');
+        time.className = 'comment-time';
+        time.textContent = formatTime(c.createdAt);
+
+        head.appendChild(user);
+        head.appendChild(time);
+
+        if (me && c.userId === me.id) {
+          const del = document.createElement('button');
+          del.className = 'comment-del';
+          del.type = 'button';
+          del.textContent = '删除';
+          del.addEventListener('click', function () {
+            deleteComment(c);
+          });
+          head.appendChild(del);
+        }
+
+        const body = document.createElement('div');
+        body.className = 'comment-body';
+        body.textContent = c.content || '';
+
+        main.appendChild(head);
+        main.appendChild(body);
+        li.appendChild(avatar);
+        li.appendChild(main);
+        commentListEl.appendChild(li);
+      });
+    }
+
+    async function loadComments() {
+      try {
+        const res = await fetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/comments'
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '评论加载失败');
+        renderComments(data.comments || []);
+      } catch (e) {
+        commentEmptyEl.style.display = 'block';
+        commentEmptyEl.textContent = '评论加载失败：' + e.message;
+      }
+    }
+
+    async function deleteComment(comment) {
+      if (!confirm('确定删除这条评论吗？')) return;
+      try {
+        const res = await apiFetch('/api/comments/' + encodeURIComponent(comment.id), {
+          method: 'DELETE'
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '删除失败');
+        toast('评论已删除');
+        loadComments();
+      } catch (e) {
+        toast('删除失败：' + e.message);
+      }
+    }
+
+    commentFormEl.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      if (!me) {
+        location.href = loginUrl();
+        return;
+      }
+      const content = commentInputEl.value.trim();
+      if (!content) {
+        toast('评论内容不能为空');
+        return;
+      }
+      commentSubmitEl.disabled = true;
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/comments',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ content })
+          }
+        );
+        const data = await res.json();
+        if (res.status === 401) {
+          location.href = loginUrl();
+          return;
+        }
+        if (!res.ok || !data.ok) throw new Error(data.error || '发表失败');
+        commentInputEl.value = '';
+        toast('评论已发表');
+        loadComments();
+      } catch (e) {
+        toast('发表失败：' + e.message);
+      } finally {
+        commentSubmitEl.disabled = false;
+      }
+    });
+
+    function setupComments() {
+      document.getElementById('commentsCard').style.display = 'block';
+      if (me) {
+        commentSubmitEl.style.display = 'inline-flex';
+        commentInputEl.disabled = false;
+        commentHintEl.textContent = '以 ' + me.username + ' 的身份发表';
+      } else {
+        commentSubmitEl.style.display = 'none';
+        commentInputEl.disabled = true;
+        commentInputEl.placeholder = '登录后才能发表评论';
+        commentHintEl.innerHTML = '';
+        const a = document.createElement('a');
+        a.href = loginUrl();
+        a.textContent = '登录 / 注册后参与讨论 ›';
+        commentHintEl.appendChild(a);
+      }
+      loadComments();
+    }
+
+    // ---------- 在线编辑器（CodeMirror 5，CDN 优先，失败自动用本地副本） ----------
+    const CM_CDN = 'https://cdn.jsdelivr.net/npm/codemirror@5.65.16';
+    const CM_LOCAL = '/vendor/codemirror';
+    const CM_MODE = {
+      js: 'javascript', mjs: 'javascript', cjs: 'javascript',
+      json: 'application/json', map: 'application/json',
+      html: 'htmlmixed', htm: 'htmlmixed', vue: 'htmlmixed',
+      xml: 'xml', svg: 'xml',
+      css: 'css', scss: 'css', less: 'css',
+      md: 'markdown', markdown: 'markdown',
+      txt: null, log: null
+    };
+
+    const editorCard = document.getElementById('editorCard');
+    const editorArea = document.getElementById('editorArea');
+    const editorPathEl = document.getElementById('editorPath');
+    const editorNoteEl = document.getElementById('editorNote');
+    const saveFileBtn = document.getElementById('saveFileBtn');
+    const deleteFileBtn = document.getElementById('deleteFileBtn');
+
+    let cmPromise = null;
+    let cmEditor = null;
+    let currentFile = null;
+    let editorDirty = false;
+
+    function loadCssOnce(href) {
+      return new Promise(function (resolve, reject) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = href;
+        link.onload = function () { resolve(); };
+        link.onerror = function () { link.remove(); reject(new Error('CSS 加载失败: ' + href)); };
+        document.head.appendChild(link);
+      });
+    }
+
+    function loadJsOnce(src) {
+      return new Promise(function (resolve, reject) {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = function () { resolve(); };
+        s.onerror = function () { s.remove(); reject(new Error('脚本加载失败: ' + src)); };
+        document.head.appendChild(s);
+      });
+    }
+
+    // 先走 CDN，拿不到再退回 /vendor/codemirror（node_modules 里的本地副本）
+    function ensureCodeMirror() {
+      if (cmPromise) return cmPromise;
+      cmPromise = (async function () {
+        try {
+          await loadCssOnce(CM_CDN + '/lib/codemirror.css');
+          await loadCssOnce(CM_CDN + '/theme/material-darker.css');
+          await loadJsOnce(CM_CDN + '/lib/codemirror.js');
+        } catch (e) {
+          console.warn('[editor] CDN 不可用，改用本地副本:', e.message);
+        }
+        if (!window.CodeMirror) {
+          await loadCssOnce(CM_LOCAL + '/lib/codemirror.css');
+          await loadCssOnce(CM_LOCAL + '/theme/material-darker.css');
+          await loadJsOnce(CM_LOCAL + '/lib/codemirror.js');
+        }
+        // 语言模式按需加载，缺哪个都不影响其它文件
+        const modes = ['xml', 'javascript', 'css', 'markdown', 'htmlmixed'];
+        for (let i = 0; i < modes.length; i += 1) {
+          const mode = modes[i];
+          try {
+            await loadJsOnce(CM_CDN + '/mode/' + mode + '/' + mode + '.js');
+          } catch (e) {
+            try {
+              await loadJsOnce(CM_LOCAL + '/mode/' + mode + '/' + mode + '.js');
+            } catch (e2) {
+              console.warn('[editor] 缺少模式脚本:', mode);
+            }
+          }
+        }
+        return window.CodeMirror || null;
+      })();
+      return cmPromise;
+    }
+
+    function setEditorNote(text, type) {
+      editorNoteEl.textContent = text || '';
+      editorNoteEl.className = 'editor-note' + (type ? ' ' + type : '');
+    }
+
+    function markTreeActive(filePath) {
+      Array.prototype.forEach.call(treeEl.querySelectorAll('.tree-item'), function (el) {
+        el.classList.toggle('active', el.dataset && el.dataset.path === filePath);
+      });
+    }
+
+    function closeEditor() {
+      editorCard.style.display = 'none';
+      currentFile = null;
+      editorDirty = false;
+      markTreeActive('');
+    }
+
+    async function openEditor(filePath, options) {
+      const opts = options || {};
+      editorCard.style.display = 'block';
+      editorPathEl.textContent = filePath + (activeVersion ? ' @ v' + activeVersion : '');
+      setEditorNote('读取中…');
+      currentFile = filePath;
+      markTreeActive(filePath);
+
+      try {
+        const res = await fetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/blob?path=' +
+          encodeURIComponent(filePath) + (activeVersion ? '&v=' + encodeURIComponent(activeVersion) : '')
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '读取失败');
+
+        if (data.binary) {
+          setEditorNote('这是二进制文件（图片 / 字体等），不能在线编辑', 'warn');
+          if (cmEditor) cmEditor.setValue('');
+          return;
+        }
+
+        const CM = await ensureCodeMirror();
+        const ext = (filePath.split('.').pop() || '').toLowerCase();
+
+        if (!CM) {
+          // 两个来源都挂了：退回原生 textarea，功能仍然可用
+          if (cmEditor) {
+            cmEditor.toTextArea();
+            cmEditor = null;
+          }
+          editorArea.style.display = 'block';
+          editorArea.value = data.content || '';
+          editorArea.readOnly = !canEdit;
+          editorArea.oninput = function () { editorDirty = true; };
+          setEditorNote('CodeMirror 加载失败（CDN 与本地副本都不可用），已退回纯文本编辑', 'warn');
+        } else {
+          if (!cmEditor) {
+            editorArea.value = '';
+            cmEditor = CM.fromTextArea(editorArea, {
+              lineNumbers: true,
+              theme: 'material-darker',
+              indentUnit: 2,
+              tabSize: 2,
+              lineWrapping: true,
+              autofocus: false
+            });
+            cmEditor.setSize('100%', 460);
+            cmEditor.on('change', function () { editorDirty = true; });
+            window.__cmEditor = cmEditor; // 方便控制台调试
+          }
+          cmEditor.setOption('mode', CM_MODE[ext] || null);
+          cmEditor.setOption('readOnly', canEdit ? false : 'nocursor');
+          cmEditor.setValue(data.content || '');
+          cmEditor.clearHistory();
+          editorDirty = false;
+          setEditorNote(
+            (canEdit
+              ? '可直接修改，改完点「保存代码」写入磁盘（就是当前这个版本的文件）'
+              : '只读：登录作者本人才能修改') +
+            ' · ' + formatSize(data.size) +
+            (opts.created ? ' · 新建的空文件' : '')
+          );
+          setTimeout(function () { if (cmEditor) cmEditor.refresh(); }, 30);
+        }
+
+        editorCard.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (e) {
+        setEditorNote('打开失败：' + e.message, 'err');
+      }
+    }
+
+    function editorValue() {
+      return cmEditor ? cmEditor.getValue() : editorArea.value;
+    }
+
+    async function refreshAfterFileChange() {
+      await applyVersion(activeVersion, false); // 刷新文件树、README、下载/运行按钮
+      if (currentFile) markTreeActive(currentFile);
+    }
+
+    saveFileBtn.addEventListener('click', async function () {
+      if (!currentFile) return;
+      if (!canEdit) {
+        toast('只有作者本人能保存');
+        return;
+      }
+      saveFileBtn.disabled = true;
+      setEditorNote('保存中…');
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/file' +
+          (activeVersion ? '?v=' + encodeURIComponent(activeVersion) : ''),
+          {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: currentFile, content: editorValue() })
+          }
+        );
+        const data = await res.json();
+        if (res.status === 401) {
+          location.href = loginUrl();
+          return;
+        }
+        if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+        editorDirty = false;
+        setEditorNote('已保存 · ' + formatSize(data.bytes) + ' · 点「在线运行」看效果（会自动加时间戳绕缓存）');
+        toast('代码已保存');
+        refreshAfterFileChange();
+      } catch (e) {
+        setEditorNote('保存失败：' + e.message, 'err');
+        toast('保存失败：' + e.message);
+      } finally {
+        saveFileBtn.disabled = false;
+      }
+    });
+
+    deleteFileBtn.addEventListener('click', async function () {
+      if (!currentFile || !canEdit) return;
+      if (!confirm('确定删除文件 ' + currentFile + ' 吗？删除后不可恢复。')) return;
+      deleteFileBtn.disabled = true;
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/file' +
+          (activeVersion ? '?v=' + encodeURIComponent(activeVersion) : ''),
+          {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: currentFile })
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '删除失败');
+        toast('已删除 ' + data.deleted);
+        closeEditor();
+        refreshAfterFileChange();
+      } catch (e) {
+        setEditorNote('删除失败：' + e.message, 'err');
+        toast('删除失败：' + e.message);
+      } finally {
+        deleteFileBtn.disabled = false;
+      }
+    });
+
+    document.getElementById('closeEditorBtn').addEventListener('click', function () {
+      if (editorDirty && !confirm('有未保存的修改，确定关闭吗？')) return;
+      closeEditor();
+    });
+
+    document.getElementById('newFileBtn').addEventListener('click', async function () {
+      if (!canEdit) {
+        toast('只有作者本人能新建文件');
+        return;
+      }
+      const name = prompt('新文件名（可带子目录，如 js/boss.js、docs/notes.md）', 'new-file.js');
+      if (!name) return;
+      const filePath = name.trim().replace(/^\/+/, '');
+      if (!filePath) return;
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/file' +
+          (activeVersion ? '?v=' + encodeURIComponent(activeVersion) : ''),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: filePath })
+          }
+        );
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '新建失败');
+        toast('已新建 ' + data.path);
+        await refreshAfterFileChange();
+        openEditor(data.path, { created: true });
+      } catch (e) {
+        toast('新建失败：' + e.message);
+      }
+    });
+
+    // ---------- 初始化 ----------
+    async function loadProject() {
+      try {
+        const apiUrl = '/api/games/' + encodeURIComponent(projectId);
+        let res = await apiFetch(apiUrl); // 带上 token 才能拿到 starred 状态
+        if (res.status === 401) res = await fetch(apiUrl); // token 失效就退回游客视角
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '项目不存在');
+        game = data.game;
+
+        document.title = game.name + ' · Mini GameHub';
+        document.getElementById('repoName').textContent = game.name;
+        document.getElementById('repoBadge').textContent = game.isZip
+          ? '多文件项目 · ' + (game.fileCount || 0) + ' 个文件'
+          : '单文件';
+        document.getElementById('repoAuthor').textContent = '作者：' + game.author;
+        document.getElementById('repoPlays').textContent = '▶ ' + game.plays + ' 次游玩';
+        document.getElementById('repoSize').textContent =
+          '更新于 ' + (formatTime(game.updatedAt) || '未知') +
+          ' · 共 ' + (game.versions || []).length + ' 个版本';
+
+        const descEl = document.getElementById('repoDesc');
+        if (game.description) descEl.textContent = game.description;
+        else descEl.style.display = 'none';
+
+        // 发布新版本：只有作者（或无主项目）才显示
+        canEdit = !!me && (game.userId === me.id || !game.userId);
+        if (canEdit) {
+          const btn = document.getElementById('newVersionBtn');
+          btn.style.display = 'inline-flex';
+          btn.href = '/?update=' + encodeURIComponent(game.id);
+          document.getElementById('newFileBtn').style.display = 'inline-flex';
+          document.getElementById('saveFileBtn').style.display = 'inline-flex';
+          document.getElementById('deleteFileBtn').style.display = 'inline-flex';
+        }
+
+        document.getElementById('copyLinkBtn').addEventListener('click', function () {
+          copyText(location.href);
+        });
+
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('repoHead').style.display = 'block';
+        document.getElementById('repoLayout').style.display = 'grid';
+
+        renderStar();
+        setupComments();
+
+        // URL 里带的版本号，非法就回落到当前版本
+        let initial = activeVersion;
+        if (initial) {
+          const found = (game.versions || []).some(function (v) {
+            return v.version === Number(initial);
+          });
+          if (!found) initial = '';
+          else if (Number(initial) === game.currentVersion) initial = '';
+        }
+        activeVersion = initial;
+        applyVersion(activeVersion, !!query.get('v'));
+      } catch (e) {
+        document.getElementById('loading').textContent = '加载失败：' + e.message;
+      }
+    }
+
+    (async function init() {
+      me = await loadMe();
+      renderNav(navEl, me);
+      loadProject();
+    })();
   </script>
 </body>
 </html>
