@@ -65,7 +65,7 @@ fi
 # ---------- 3. 备份 ----------
 if [ "$DO_BACKUP" -eq 1 ] && $COMPOSE ps --status running --services 2>/dev/null | grep -qx app; then
   log "部署前备份"
-  ./deploy/backup.sh || err "备份失败（继续部署，但请检查磁盘空间与权限）"
+  bash ./deploy/backup.sh || err "备份失败（继续部署，但请检查磁盘空间与权限）"
 fi
 
 # ---------- 4. 构建 ----------
