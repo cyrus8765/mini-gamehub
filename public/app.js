@@ -58,6 +58,12 @@ function renderNav(container, user) {
   home.textContent = '首页';
   container.appendChild(home);
 
+  const aiEntry = document.createElement('a');
+  aiEntry.className = 'nav-link';
+  aiEntry.href = '/ai-create';
+  aiEntry.textContent = 'AI 创建';
+  container.appendChild(aiEntry);
+
   if (user) {
     const mine = document.createElement('a');
     mine.className = 'nav-link';

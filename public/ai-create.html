@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 创建 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap">
+    <h1>AI 创建小游戏</h1>
+    <div class="sub" id="aiSub">说一句你想要什么，30 秒内给你一个能直接玩的完整项目（index.html + style.css + script.js）。</div>
+
+    <div class="tip" id="needLogin" style="display:none">
+      生成的项目要绑定到账号上，请先 <a href="/auth?next=/ai-create">登录 / 注册</a>。
+    </div>
+
+    <div class="tip" id="noKey" style="display:none">
+      服务端还没配置模型密钥。启动时带上环境变量即可：
+      <code>LLM_API_KEY=sk-xxx LLM_MODEL=deepseek-chat npm start</code>
+    </div>
+
+    <!-- 输入区 -->
+    <div class="card" id="formCard">
+      <div class="section-head">
+        <h2>描述你的游戏</h2>
+        <span class="count" id="quota">—</span>
+      </div>
+
+      <div class="ai-chips" id="chips">
+        <button class="chip" type="button" data-prompt="帮我写一个用 Canvas 画的贪吃蛇游戏，键盘方向键和手机滑动都能控制，吃到食物变长，撞墙或撞自己结束">🐍 贪吃蛇</button>
+        <button class="chip" type="button" data-prompt="写一个飞机大战：玩家飞机跟随鼠标或手指移动，自动发射子弹，敌机从上方随机出现并向下移动，有爆炸粒子效果和分数、生命值，越往后越难">✈️ 飞机大战</button>
+        <button class="chip" type="button" data-prompt="写一个 2048：4x4 网格，方向键或滑动合并相同数字，新方块随机出现，有分数、最高分和游戏结束判定，方块颜色区分大小">🔢 2048</button>
+        <button class="chip" type="button" data-prompt="写一个打砖块游戏：挡板用鼠标或手指控制，球碰到砖块砖块消失并反弹，砖块分多排不同颜色，有 3 条命和通关提示">🧱 打砖块</button>
+        <button class="chip" type="button" data-prompt="写一个像素风格的跑酷：小人自动向前跑，按空格或点击屏幕跳跃，躲避随机出现的障碍物，速度逐渐加快，记录距离分数，撞到就结束并可重开">🏃 像素跑酷</button>
+        <button class="chip" type="button" data-prompt="写一个记忆翻牌游戏：4x4 卡片背面朝上，点开两张相同的配对成功，全部配对完成显示用时和步数，支持重新开始">🃏 记忆翻牌</button>
+      </div>
+
+      <form id="aiForm">
+        <div class="field full">
+          <label for="prompt">需求描述（4–500 字，越具体越好）</label>
+          <textarea id="prompt" maxlength="500" placeholder="例如：帮我写一个用 Canvas 画的贪吃蛇游戏，要有分数、加速和手机滑动控制"></textarea>
+        </div>
+        <div class="field full">
+          <label for="gameName">项目名（可选，留空让 AI 起名）</label>
+          <input type="text" id="gameName" maxlength="40" placeholder="AI 会自动起名" />
+        </div>
+        <div class="actions">
+          <button class="btn btn-primary" type="submit" id="genBtn">✨ 立即生成</button>
+          <span class="ai-hint" id="counter">0 / 500</span>
+        </div>
+      </form>
+    </div>
+
+    <!-- 生成中 -->
+    <div class="card ai-loading" id="loadingCard" style="display:none">
+      <div class="spinner" aria-hidden="true"></div>
+      <div class="ai-loading-title">AI 正在写代码…</div>
+      <div class="ai-loading-sub" id="loadingStep">正在理解需求</div>
+      <div class="ai-progress"><div class="ai-progress-bar" id="progressBar"></div></div>
+      <div class="ai-elapsed" id="elapsed">已用 0 秒 · 通常 10–30 秒</div>
+      <div class="ai-tips">生成完成后会自动跳到仓库主页，先别关这个页面。</div>
+    </div>
+
+    <!-- 失败 -->
+    <div class="card" id="errorCard" style="display:none">
+      <div class="section-head"><h2>这次没成功</h2></div>
+      <div class="ai-error" id="errorText"></div>
+      <div class="actions">
+        <button class="btn btn-primary" type="button" id="retryBtn">改一下描述，再试一次</button>
+      </div>
+    </div>
+
+    <!-- 成功 -->
+    <div class="card" id="resultCard" style="display:none">
+      <div class="section-head">
+        <h2>生成完成 🎉</h2>
+        <span class="count" id="resultMeta"></span>
+      </div>
+      <div class="ai-result-name" id="resultName"></div>
+      <div class="ai-result-desc" id="resultDesc"></div>
+      <div class="ai-result-files" id="resultFiles"></div>
+      <div class="actions">
+        <a class="btn btn-primary" id="goRepo" href="#">前往仓库</a>
+        <a class="btn" id="goPlay" href="#" target="_blank" rel="noopener">立即试玩</a>
+        <span class="ai-hint" id="redirectHint"></span>
+      </div>
+    </div>
+
+    <div class="card" id="historyCard" style="display:none">
+      <div class="section-head">
+        <h2>最近生成</h2>
+        <span class="count" id="historyCount"></span>
+      </div>
+      <ul class="ai-history" id="historyList"></ul>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    const navEl = document.getElementById('nav');
+    const form = document.getElementById('aiForm');
+    const promptEl = document.getElementById('prompt');
+    const nameEl = document.getElementById('gameName');
+    const counterEl = document.getElementById('counter');
+    const genBtn = document.getElementById('genBtn');
+    const quotaEl = document.getElementById('quota');
+    const formCard = document.getElementById('formCard');
+    const loadingCard = document.getElementById('loadingCard');
+    const errorCard = document.getElementById('errorCard');
+    const errorText = document.getElementById('errorText');
+    const resultCard = document.getElementById('resultCard');
+    const needLogin = document.getElementById('needLogin');
+    const noKey = document.getElementById('noKey');
+
+    const STEPS = [
+      '正在理解需求',
+      '正在设计玩法与配色',
+      '正在写 index.html',
+      '正在写 style.css 与 script.js',
+      '正在做最后的自检'
+    ];
+
+    let me = null;
+    let aiStatus = null;
+    let timer = null;
+    let stepTimer = null;
+    let redirectTimer = null;
+
+    // 快捷模板
+    document.getElementById('chips').addEventListener('click', function (e) {
+      const btn = e.target.closest('.chip');
+      if (!btn) return;
+      promptEl.value = btn.dataset.prompt || '';
+      updateCounter();
+      promptEl.focus();
+    });
+
+    function updateCounter() {
+      counterEl.textContent = promptEl.value.length + ' / 500';
+    }
+    promptEl.addEventListener('input', updateCounter);
+
+    function fmtMs(ms) {
+      if (!ms) return '';
+      return ms < 1000 ? ms + ' ms' : (ms / 1000).toFixed(1) + ' s';
+    }
+
+    function showLoading() {
+      formCard.style.display = 'none';
+      errorCard.style.display = 'none';
+      resultCard.style.display = 'none';
+      loadingCard.style.display = 'block';
+
+      const started = Date.now();
+      let i = 0;
+      document.getElementById('loadingStep').textContent = STEPS[0];
+      document.getElementById('progressBar').style.width = '8%';
+
+      timer = setInterval(function () {
+        const sec = Math.floor((Date.now() - started) / 1000);
+        document.getElementById('elapsed').textContent =
+          '已用 ' + sec + ' 秒 · 通常 10–30 秒';
+        const pct = Math.min(92, 8 + sec * 5.5);
+        document.getElementById('progressBar').style.width = pct + '%';
+      }, 500);
+
+      stepTimer = setInterval(function () {
+        i = Math.min(i + 1, STEPS.length - 1);
+        document.getElementById('loadingStep').textContent = STEPS[i];
+      }, 4200);
+    }
+
+    function stopLoading() {
+      clearInterval(timer);
+      clearInterval(stepTimer);
+      timer = null;
+      stepTimer = null;
+    }
+
+    function showError(msg) {
+      stopLoading();
+      loadingCard.style.display = 'none';
+      formCard.style.display = 'block';
+      errorCard.style.display = 'block';
+      errorText.textContent = msg;
+    }
+
+    function showResult(data) {
+      stopLoading();
+      loadingCard.style.display = 'none';
+      resultCard.style.display = 'block';
+
+      const game = data.game;
+      const meta = data.meta || {};
+      document.getElementById('resultName').textContent = game.name;
+      document.getElementById('resultDesc').textContent = game.description || '';
+      document.getElementById('resultMeta').textContent =
+        (meta.model || 'AI') + ' · ' + fmtMs(meta.ms) +
+        (meta.tokens ? ' · ' + meta.tokens + ' tokens' : '');
+
+      const filesEl = document.getElementById('resultFiles');
+      filesEl.innerHTML = '';
+      (meta.files || []).forEach(function (f) {
+        const span = document.createElement('span');
+        span.className = 'ai-file-chip';
+        span.textContent = f.path + ' · ' + formatSize(f.bytes);
+        filesEl.appendChild(span);
+      });
+
+      document.getElementById('goRepo').href = '/g/' + encodeURIComponent(game.id);
+      document.getElementById('goPlay').href = '/play/' + encodeURIComponent(game.id) + '/';
+
+      // 自动跳仓库
+      let left = 3;
+      const hint = document.getElementById('redirectHint');
+      hint.textContent = left + ' 秒后自动打开仓库…';
+      redirectTimer = setInterval(function () {
+        left -= 1;
+        if (left <= 0) {
+          clearInterval(redirectTimer);
+          location.href = '/g/' + encodeURIComponent(game.id) + '?new=1';
+          return;
+        }
+        hint.textContent = left + ' 秒后自动打开仓库…';
+      }, 1000);
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await apiFetch('/api/ai/status');
+        const data = await res.json();
+        if (data.ok) {
+          aiStatus = data.ai;
+          renderStatus();
+        }
+      } catch (e) { /* 忽略 */ }
+    }
+
+    function renderStatus() {
+      if (!aiStatus) return;
+      noKey.style.display = aiStatus.configured ? 'none' : 'block';
+      if (!aiStatus.configured) {
+        quotaEl.textContent = '未配置模型';
+        genBtn.disabled = true;
+        return;
+      }
+      genBtn.disabled = false;
+      quotaEl.textContent =
+        '今日剩余 ' + aiStatus.quota.remaining + ' / ' + aiStatus.quota.limit +
+        ' · ' + aiStatus.model;
+      if (me && aiStatus.quota.remaining <= 0) {
+        genBtn.disabled = true;
+        quotaEl.textContent = '今日额度已用完（' + aiStatus.quota.limit + ' 次）';
+      }
+    }
+
+    async function loadHistory() {
+      try {
+        const res = await apiFetch('/api/ai/history');
+        if (!res.ok) return;
+        const data = await res.json();
+        if (!data.ok || !data.history.length) return;
+        document.getElementById('historyCard').style.display = 'block';
+        document.getElementById('historyCount').textContent = data.history.length + ' 条';
+        const list = document.getElementById('historyList');
+        list.innerHTML = '';
+        data.history.forEach(function (h) {
+          const li = document.createElement('li');
+          li.className = 'ai-history-item';
+
+          const main = document.createElement('div');
+          main.className = 'ai-history-main';
+          const t = document.createElement('div');
+          if (h.ok && h.gameId) {
+            const a = document.createElement('a');
+            a.href = '/g/' + encodeURIComponent(h.gameId);
+            a.textContent = h.prompt;
+            t.appendChild(a);
+          } else {
+            t.textContent = h.prompt + '（失败）';
+          }
+          main.appendChild(t);
+
+          const meta = document.createElement('div');
+          meta.className = 'ai-history-meta';
+          meta.textContent = formatTime(h.createdAt) + ' · ' + h.model +
+            (h.ms ? ' · ' + fmtMs(h.ms) : '');
+          main.appendChild(meta);
+          li.appendChild(main);
+          list.appendChild(li);
+        });
+      } catch (e) { /* 忽略 */ }
+    }
+
+    function formatTime(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const p = function (n) { return String(n).padStart(2, '0'); };
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+        ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+
+    form.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      if (!me) {
+        location.href = '/auth?next=/ai-create';
+        return;
+      }
+      const prompt = promptEl.value.trim();
+      if (prompt.length < 4) {
+        errorCard.style.display = 'block';
+        formCard.style.display = 'block';
+        errorText.textContent = '再多写几个字吧，模型需要知道你想要什么。';
+        return;
+      }
+
+      if (redirectTimer) clearInterval(redirectTimer);
+      showLoading();
+
+      try {
+        const res = await apiFetch('/api/ai/generate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: prompt, name: nameEl.value.trim() })
+        });
+        const data = await res.json();
+
+        if (res.status === 401) {
+          location.href = '/auth?next=/ai-create';
+          return;
+        }
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || '生成失败');
+        }
+        showResult(data);
+        refreshStatus();
+        loadHistory();
+      } catch (err) {
+        showError(err.message || '网络异常，请稍后再试');
+        refreshStatus();
+      }
+    });
+
+    document.getElementById('retryBtn').addEventListener('click', function () {
+      errorCard.style.display = 'none';
+      formCard.style.display = 'block';
+      promptEl.focus();
+    });
+
+    (async function init() {
+      me = await loadMe();
+      renderNav(navEl, me);
+      if (!me) needLogin.style.display = 'block';
+      updateCounter();
+      await refreshStatus();
+      if (me) loadHistory();
+    })();
+  </script>
+</body>
+</html>

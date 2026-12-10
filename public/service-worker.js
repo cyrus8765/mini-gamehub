@@ -1,11 +1,13 @@
 /* Mini GameHub Service Worker
  * - 预缓存应用外壳（HTML / CSS / JS / 图标），支持首页离线打开
  * - 导航请求：网络优先，失败回落到缓存的页面或离线首页
- * - 静态资源：缓存优先 + 后台更新（stale-while-revalidate）
+ * - 样式/脚本：网络优先（避免发版后老用户一直吃旧 CSS/JS），离线回落缓存
+ * - 图片/字体等：缓存优先 + 后台更新（stale-while-revalidate）
  * - API 请求：只走网络，不缓存（避免把用户数据写进缓存），断网时返回 JSON 错误
  */
 
-const VERSION = 'v2.4.0';
+// 每次发版请同步这个版本号（改了才会重建缓存，否则老用户会一直吃旧 CSS/JS）
+const VERSION = 'v2.6.0';
 const SHELL_CACHE = 'gamehub-shell-' + VERSION;
 const RUNTIME_CACHE = 'gamehub-runtime-' + VERSION;
 
@@ -122,7 +124,30 @@ self.addEventListener('fetch', (event) => {
 
   if (!isCacheableAsset(url, request)) return;
 
-  // 静态资源：缓存优先 + 后台更新
+  // CSS / JS 这类会随版本变化的资源：网络优先，拿到就更新缓存；断网再回落缓存
+  const urlPath = url.pathname;
+  const isVolatile = /\.(css|js)$/i.test(urlPath);
+
+  if (isVolatile) {
+    event.respondWith(
+      (async () => {
+        try {
+          const response = await fetch(request);
+          if (response && response.ok) {
+            const cache = await caches.open(RUNTIME_CACHE);
+            cache.put(request, response.clone());
+          }
+          return response;
+        } catch (e) {
+          const cached = await caches.match(request, { ignoreSearch: true });
+          return cached || Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // 图片 / 字体等：缓存优先 + 后台更新
   event.respondWith(
     (async () => {
       const cached = await caches.match(request, { ignoreSearch: true });
