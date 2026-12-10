@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设置 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap">
+    <h1>设置</h1>
+    <div class="sub" id="whoami">账号与开发者选项</div>
+
+    <div class="tip" id="needLogin" style="display:none">
+      需要登录才能进入设置。<a href="/auth?next=/settings">去登录 / 注册 ›</a>
+    </div>
+
+    <!-- 账号信息 -->
+    <div class="card" id="accountCard" style="display:none">
+      <div class="section-head">
+        <h2>账号</h2>
+        <span class="count" id="joinDate"></span>
+      </div>
+      <div class="user-head">
+        <div class="user-avatar" id="accountAvatar">?</div>
+        <div class="user-main">
+          <div class="user-name" id="accountName">-</div>
+          <div class="user-meta" id="accountMeta">-</div>
+        </div>
+        <div class="user-actions">
+          <a class="btn" href="/my-games">我的游戏</a>
+          <a class="btn" href="/stars">我的收藏</a>
+        </div>
+      </div>
+    </div>
+
+    <!-- 开发者设置：PAT -->
+    <div class="card" id="devCard" style="display:none">
+      <div class="section-head">
+        <h2>开发者设置 · Personal Access Token</h2>
+        <span class="count" id="tokenCount">0 / 20</span>
+      </div>
+      <div class="sub" style="margin-bottom:14px">
+        PAT 用于脚本、CI 或 Git 客户端以你的身份调用接口（例如
+        <code>curl</code> 上传新版本）。服务端只保存 SHA-256 哈希，明文仅在创建时显示一次。
+        <a href="/api-docs">查看 API 文档 ›</a>
+      </div>
+
+      <form class="grid-form" id="tokenForm">
+        <div class="field full">
+          <label for="tokenName">Token 名称（用来区分用途，例如 “本地 CI”）</label>
+          <input type="text" id="tokenName" maxlength="40" placeholder="本地 CI" />
+        </div>
+        <div class="field full actions" style="margin-top:0">
+          <button class="btn btn-primary" type="submit" id="tokenCreate">生成新 Token</button>
+          <span class="comment-login-tip" id="tokenMsg"></span>
+        </div>
+      </form>
+
+      <!-- 仅显示一次的明文 -->
+      <div class="secret-box" id="secretBox" style="display:none">
+        <div class="secret-title">⚠️ 新 Token 已生成，只显示这一次，请立刻复制保存</div>
+        <div class="secret-row">
+          <input type="text" id="secretValue" readonly />
+          <button class="btn" type="button" id="secretCopy">复制</button>
+        </div>
+        <div class="secret-hint">用完后请勾选“我已保存”，关闭后无法再查看明文。</div>
+        <button class="btn btn-mini" type="button" id="secretDone">我已保存，关闭</button>
+      </div>
+
+      <div class="token-table-wrap">
+        <table class="token-table" id="tokenTable">
+          <thead>
+            <tr>
+              <th>名称</th>
+              <th>Token</th>
+              <th>创建时间</th>
+              <th>最近使用</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="tokenBody"></tbody>
+        </table>
+        <div class="empty" id="tokenEmpty" style="display:none">
+          还没有 Token。生成一个就能用 curl 或脚本上传代码了。
+        </div>
+      </div>
+    </div>
+
+    <!-- 使用示例 -->
+    <div class="card" id="usageCard" style="display:none">
+      <div class="section-head">
+        <h2>怎么用</h2>
+      </div>
+      <pre class="usage-code"># 1) 带上 PAT 查询当前身份
+curl -H "Authorization: token &lt;你的 PAT&gt;" http://localhost:3000/api/auth/me
+
+# 2) 像 git push 一样发布新版本（gameId 换成你的项目 ID）
+curl -X POST http://localhost:3000/api/upload \
+  -H "Authorization: token &lt;你的 PAT&gt;" \
+  -F "gameId=&lt;项目ID&gt;" \
+  -F "game=@./dist.zip"
+
+# 3) 在仓库设置里配置 Webhook，收到 Star / 评论 / 发版时会被回调
+#    请求头带 X-GameHub-Event 与 X-GameHub-Signature-256（HMAC-SHA256）</pre>
+      <div class="sub">
+        完整接口列表、返回结构、Webhook 验签方式见 <a href="/api-docs">API 文档</a>。
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    const navEl = document.getElementById('nav');
+    const whoEl = document.getElementById('whoami');
+    const needLogin = document.getElementById('needLogin');
+    const accountCard = document.getElementById('accountCard');
+    const devCard = document.getElementById('devCard');
+    const usageCard = document.getElementById('usageCard');
+    const tokenForm = document.getElementById('tokenForm');
+    const tokenName = document.getElementById('tokenName');
+    const tokenMsg = document.getElementById('tokenMsg');
+    const tokenBody = document.getElementById('tokenBody');
+    const tokenEmpty = document.getElementById('tokenEmpty');
+    const tokenCount = document.getElementById('tokenCount');
+    const secretBox = document.getElementById('secretBox');
+    const secretValue = document.getElementById('secretValue');
+
+    let currentUser = null;
+
+    function fmt(iso) {
+      if (!iso) return '从未使用';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const p = function (n) { return String(n).padStart(2, '0'); };
+      return (
+        d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) +
+        ' ' + p(d.getHours()) + ':' + p(d.getMinutes())
+      );
+    }
+
+    function renderTokens(tokens) {
+      tokenBody.innerHTML = '';
+      tokenCount.textContent = tokens.length + ' / 20';
+      tokenEmpty.style.display = tokens.length ? 'none' : 'block';
+
+      tokens.forEach(function (t) {
+        const tr = document.createElement('tr');
+
+        const nameTd = document.createElement('td');
+        nameTd.textContent = t.name;
+        tr.appendChild(nameTd);
+
+        const prefixTd = document.createElement('td');
+        const code = document.createElement('code');
+        code.textContent = t.prefix + '…';
+        prefixTd.appendChild(code);
+        tr.appendChild(prefixTd);
+
+        const createdTd = document.createElement('td');
+        createdTd.textContent = fmt(t.createdAt);
+        tr.appendChild(createdTd);
+
+        const usedTd = document.createElement('td');
+        usedTd.textContent = fmt(t.lastUsedAt);
+        tr.appendChild(usedTd);
+
+        const opTd = document.createElement('td');
+        const del = document.createElement('button');
+        del.className = 'btn btn-mini';
+        del.type = 'button';
+        del.textContent = '吊销';
+        del.addEventListener('click', function () { revoke(t); });
+        opTd.appendChild(del);
+        tr.appendChild(opTd);
+
+        tokenBody.appendChild(tr);
+      });
+    }
+
+    async function loadTokens() {
+      try {
+        const res = await apiFetch('/api/tokens');
+        if (res.status === 401) return showLoginRequired();
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '加载失败');
+        renderTokens(data.tokens || []);
+      } catch (e) {
+        tokenMsg.textContent = '加载失败：' + e.message;
+      }
+    }
+
+    async function revoke(t) {
+      if (!confirm('吊销「' + t.name + '」后，使用它的脚本会立刻失效，确定吗？')) return;
+      try {
+        const res = await apiFetch('/api/tokens/' + encodeURIComponent(t.id), {
+          method: 'DELETE'
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '吊销失败');
+        renderTokens(data.tokens || []);
+        tokenMsg.textContent = '已吊销：' + t.name;
+      } catch (e) {
+        alert('吊销失败：' + e.message);
+      }
+    }
+
+    tokenForm.addEventListener('submit', async function (e) {
+      e.preventDefault();
+      tokenMsg.textContent = '生成中…';
+      try {
+        const res = await apiFetch('/api/tokens', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: tokenName.value.trim() || '我的 Token' })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '生成失败');
+
+        secretValue.value = data.token;
+        secretBox.style.display = 'block';
+        secretBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        tokenMsg.textContent = '生成成功，记得复制';
+        tokenName.value = '';
+        loadTokens();
+      } catch (e2) {
+        tokenMsg.textContent = '生成失败：' + e2.message;
+      }
+    });
+
+    document.getElementById('secretCopy').addEventListener('click', async function () {
+      const btn = this;
+      try {
+        await navigator.clipboard.writeText(secretValue.value);
+        btn.textContent = '已复制';
+      } catch (e) {
+        secretValue.select();
+        document.execCommand('copy');
+        btn.textContent = '已复制';
+      }
+      setTimeout(function () { btn.textContent = '复制'; }, 1500);
+    });
+
+    document.getElementById('secretDone').addEventListener('click', function () {
+      secretBox.style.display = 'none';
+      secretValue.value = '';
+    });
+
+    function showLoginRequired() {
+      needLogin.style.display = 'block';
+      accountCard.style.display = 'none';
+      devCard.style.display = 'none';
+      usageCard.style.display = 'none';
+      whoEl.textContent = '未登录';
+    }
+
+    (async function init() {
+      currentUser = await loadMe();
+      renderNav(navEl, currentUser);
+
+      if (!currentUser) return showLoginRequired();
+
+      whoEl.textContent = '当前账号：' + currentUser.username;
+      needLogin.style.display = 'none';
+      accountCard.style.display = 'block';
+      devCard.style.display = 'block';
+      usageCard.style.display = 'block';
+
+      document.getElementById('accountAvatar').textContent = userInitial(currentUser.username);
+      document.getElementById('accountName').textContent = currentUser.username;
+      document.getElementById('joinDate').textContent = '注册于 ' + fmt(currentUser.createdAt);
+
+      try {
+        const res = await fetch('/api/users/' + encodeURIComponent(currentUser.username));
+        const data = await res.json();
+        if (data.ok) {
+          document.getElementById('accountMeta').textContent =
+            data.stats.games + ' 个作品 · ' + data.stats.stars + ' 个 Star · ' +
+            data.stats.followers + ' 关注者 · 关注 ' + data.stats.following + ' 人';
+        }
+      } catch (e) {
+        /* 统计失败不影响设置页 */
+      }
+
+      loadTokens();
+    })();
+  </script>
+</body>
+</html>

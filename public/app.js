@@ -71,6 +71,12 @@ function renderNav(container, user) {
     favs.textContent = '我的收藏';
     container.appendChild(favs);
 
+    const settings = document.createElement('a');
+    settings.className = 'nav-link';
+    settings.href = '/settings';
+    settings.textContent = '设置';
+    container.appendChild(settings);
+
     const hello = document.createElement('span');
     hello.className = 'nav-user';
     hello.textContent = '欢迎, ' + user.username;

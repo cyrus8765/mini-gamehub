@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>开放 API 文档 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap docs">
+    <h1>开放 API 文档</h1>
+    <div class="sub">
+      用 Personal Access Token 即可在脚本、CI 或任何 Git 客户端里以你的身份发布代码。
+      <span id="verTag"></span>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>1. 鉴权</h2></div>
+      <p>所有写操作都需要在请求头带上凭证，支持两种格式：</p>
+      <pre class="usage-code"># 网页登录态（JWT，前端自动带）
+Authorization: Bearer &lt;JWT&gt;
+
+# 开放平台令牌（PAT，脚本 / CI 用）
+Authorization: token ghub_pat_xxxxxxxxxxxxxxxxxxxxxxxx</pre>
+      <p>
+        PAT 在 <a href="/settings">设置 → 开发者设置</a> 生成。
+        明文只在生成时显示一次，服务端仅保存 <code>SHA-256</code> 哈希；
+        吊销后立即失效。每个账号最多 20 个 Token。
+      </p>
+      <p>自检是否生效：</p>
+      <pre class="usage-code">curl -s http://localhost:3000/api/auth/me \
+  -H "Authorization: token $GAMEHUB_TOKEN"</pre>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>2. 上传代码（模拟 git push）</h2></div>
+      <p>
+        新建项目时 <code>game</code> 传 <code>.zip</code>（多文件）或单个 <code>.html</code>；
+        给已有项目发新版本时带上 <code>gameId</code>，版本号自动 +1。
+      </p>
+      <pre class="usage-code"># 新建项目
+curl -X POST http://localhost:3000/api/upload \
+  -H "Authorization: token $GAMEHUB_TOKEN" \
+  -F "game=@./game.zip" \
+  -F "name=我的小游戏" \
+  -F "description=用 Canvas 写的塔防" \
+  -F "tags=HTML5,Canvas,塔防"
+
+# 发布新版本（返回 updated:true 与新版本号）
+curl -X POST http://localhost:3000/api/upload \
+  -H "Authorization: token $GAMEHUB_TOKEN" \
+  -F "gameId=&lt;项目ID&gt;" \
+  -F "game=@./dist.zip"</pre>
+      <p>限制：单次上传 ≤ 50MB，解压后 ≤ 300MB / 3000 个文件，路径穿越与可执行脚本会被拒绝。</p>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>3. 只读接口</h2></div>
+      <table class="api-table">
+        <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td><code>/api/version</code></td><td>版本、播放域名、开放平台配置</td></tr>
+          <tr><td>GET</td><td><code>/api/games</code></td><td>列表，支持 <code>?keyword=</code> <code>?tag=</code> <code>?sort=latest|stars|plays</code></td></tr>
+          <tr><td>GET</td><td><code>/api/games/:id</code></td><td>项目详情（含 starCount、starred）</td></tr>
+          <tr><td>GET</td><td><code>/api/games/:id/tree</code></td><td>文件树，<code>?v=</code> 指定版本</td></tr>
+          <tr><td>GET</td><td><code>/api/games/:id/blob</code></td><td>文件内容，<code>?path=&amp;v=</code></td></tr>
+          <tr><td>GET</td><td><code>/api/games/:id/readme</code></td><td>README 渲染结果</td></tr>
+          <tr><td>GET</td><td><code>/api/games/:id/comments</code></td><td>评论列表</td></tr>
+          <tr><td>GET</td><td><code>/api/trending</code></td><td>近 7 天 Star 增长最快</td></tr>
+          <tr><td>GET</td><td><code>/api/tags</code></td><td>热门标签</td></tr>
+          <tr><td>GET</td><td><code>/api/users/:username</code></td><td>用户资料 + 作品 + Star</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>4. 写接口（需鉴权）</h2></div>
+      <table class="api-table">
+        <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>POST</td><td><code>/api/games/:id/star</code></td><td>Star / 取消 Star（切换）</td></tr>
+          <tr><td>POST</td><td><code>/api/games/:id/comments</code></td><td><code>{content}</code>，≤500 字</td></tr>
+          <tr><td>DELETE</td><td><code>/api/comments/:id</code></td><td>只能删自己的</td></tr>
+          <tr><td>PUT</td><td><code>/api/games/:id/file</code></td><td><code>{path, content}</code> 改代码</td></tr>
+          <tr><td>POST</td><td><code>/api/games/:id/file</code></td><td><code>{path}</code> 新建空文件</td></tr>
+          <tr><td>DELETE</td><td><code>/api/games/:id/file</code></td><td><code>{path}</code> 删除文件</td></tr>
+          <tr><td>DELETE</td><td><code>/api/games/:id</code></td><td>删除项目（仅作者）</td></tr>
+        </tbody>
+      </table>
+      <pre class="usage-code">curl -X POST http://localhost:3000/api/games/&lt;项目ID&gt;/star \
+  -H "Authorization: token $GAMEHUB_TOKEN"</pre>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>5. Token 管理</h2></div>
+      <table class="api-table">
+        <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>POST</td><td><code>/api/tokens</code></td><td><code>{name}</code> 生成，响应含明文 <code>token</code>（仅一次）</td></tr>
+          <tr><td>GET</td><td><code>/api/tokens</code></td><td>列表，仅返回 id / name / prefix / 时间</td></tr>
+          <tr><td>DELETE</td><td><code>/api/tokens/:id</code></td><td>吊销</td></tr>
+        </tbody>
+      </table>
+      <p>安全约定：<b>PAT 不能签发新的 PAT</b>（会返回 403），避免令牌被窃后无限续命。</p>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>6. Webhook</h2></div>
+      <p>
+        在仓库页「Webhook」卡片里配置回调地址。事件发生时服务端异步 POST JSON，
+        <b>不阻塞主请求</b>；5 秒超时，最多 3 个并发投递。
+      </p>
+      <table class="api-table">
+        <thead><tr><th>方法</th><th>路径</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>GET</td><td><code>/api/games/:id/webhooks</code></td><td>该项目全部回调（仅作者）</td></tr>
+          <tr><td>POST</td><td><code>/api/games/:id/webhooks</code></td><td><code>{url, events[], secret?}</code></td></tr>
+          <tr><td>DELETE</td><td><code>/api/webhooks/:id</code></td><td>删除</td></tr>
+          <tr><td>POST</td><td><code>/api/webhooks/:id/test</code></td><td>发一条 ping 测试</td></tr>
+        </tbody>
+      </table>
+      <p>事件类型：<code>star</code>（被 Star）、<code>comment</code>（新评论）、<code>version</code>（新版本）。请求体：</p>
+      <pre class="usage-code">{
+  "event": "star",
+  "deliveryId": "dlv_9f3c1a2b7d4e5f60",
+  "sentAt": "2026-12-11T08:00:00.000Z",
+  "repo": { "id": "...", "name": "我的小游戏", "url": "/g/...", "currentVersion": 3 },
+  "actor": { "id": "u_...", "username": "alice" },
+  "data": { "starCount": 12 }
+}</pre>
+      <p>验签（配置了 secret 时）：</p>
+      <pre class="usage-code">X-GameHub-Event: star
+X-GameHub-Delivery: dlv_9f3c1a2b7d4e5f60
+X-GameHub-Signature-256: sha256=&lt;hex&gt;
+
+# 校验方式：HMAC-SHA256(secret, 原始请求体) 的十六进制小写
+const expected = 'sha256=' + crypto
+  .createHmac('sha256', SECRET)
+  .update(rawBody)
+  .digest('hex');</pre>
+      <p class="sub">
+        出于 SSRF 防护，默认禁止 <code>localhost</code> 与内网网段；
+        本地联调可启动时加 <code>WEBHOOK_ALLOW_PRIVATE=1</code>。
+      </p>
+    </div>
+
+    <div class="card">
+      <div class="section-head"><h2>7. 错误格式</h2></div>
+      <pre class="usage-code">{ "ok": false, "error": "Token 无效或已被吊销" }</pre>
+      <p>常见状态码：400 参数错误 / 401 未登录或凭证失效 / 403 无权限 / 404 不存在 / 429 频率限制。</p>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    (async function () {
+      const user = await loadMe();
+      renderNav(document.getElementById('nav'), user);
+      try {
+        const res = await fetch('/api/version');
+        const data = await res.json();
+        if (data.ok) {
+          document.getElementById('verTag').textContent = ' 当前版本 v' + data.version;
+        }
+      } catch (e) { /* 忽略 */ }
+    })();
+  </script>
+</body>
+</html>

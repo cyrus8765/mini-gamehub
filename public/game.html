@@ -196,6 +196,46 @@
       <div class="editor-note" id="editorNote">点左侧文件名开始编辑</div>
     </div>
 
+    <!-- Webhook 设置：仅作者可见 -->
+    <div class="card" id="webhookCard" style="display:none">
+      <div class="section-head">
+        <h2>Webhook · 仓库设置</h2>
+        <span class="count" id="webhookCount">0 / 5</span>
+      </div>
+      <div class="sub" style="margin-bottom:12px">
+        事件发生时（收到 Star、新评论、发布新版本），服务端会异步 POST 一个 JSON 到这个地址，
+        不会阻塞页面响应。<a href="/api-docs">字段与验签说明 ›</a>
+      </div>
+
+      <form class="grid-form" id="webhookForm">
+        <div class="field full">
+          <label for="webhookUrl">回调地址（http / https）</label>
+          <input type="text" id="webhookUrl" placeholder="https://example.com/hooks/gamehub" />
+        </div>
+        <div class="field">
+          <label for="webhookSecret">签名密钥（可选，用于 HMAC-SHA256 验签）</label>
+          <input type="password" id="webhookSecret" placeholder="留空则不签名" />
+        </div>
+        <div class="field">
+          <label>触发事件</label>
+          <div class="wh-events">
+            <label class="wh-check"><input type="checkbox" value="star" checked /> Star</label>
+            <label class="wh-check"><input type="checkbox" value="comment" checked /> 评论</label>
+            <label class="wh-check"><input type="checkbox" value="version" checked /> 新版本</label>
+          </div>
+        </div>
+        <div class="field full actions" style="margin-top:0">
+          <button class="btn btn-primary" type="submit" id="webhookAdd">添加 Webhook</button>
+          <span class="comment-login-tip" id="webhookMsg"></span>
+        </div>
+      </form>
+
+      <ul class="wh-list" id="webhookList"></ul>
+      <div class="comment-empty" id="webhookEmpty" style="display:none">
+        还没有配置回调。填个地址就能在收到 Star 时通知你的机器人 / CI。
+      </div>
+    </div>
+
     <!-- 评论区 -->
     <div class="card comments-card" id="commentsCard" style="display:none">
       <div class="section-head">
@@ -1113,6 +1153,7 @@
 
         renderStar();
         setupComments();
+        if (canEdit) setupWebhooks();
 
         // URL 里带的版本号，非法就回落到当前版本
         let initial = activeVersion;
@@ -1128,6 +1169,176 @@
       } catch (e) {
         document.getElementById('loading').textContent = '加载失败：' + e.message;
       }
+    }
+
+    // ---------------- Webhook 设置（作者） ----------------
+    const whCard = document.getElementById('webhookCard');
+    const whForm = document.getElementById('webhookForm');
+    const whUrl = document.getElementById('webhookUrl');
+    const whSecret = document.getElementById('webhookSecret');
+    const whMsg = document.getElementById('webhookMsg');
+    const whList = document.getElementById('webhookList');
+    const whEmpty = document.getElementById('webhookEmpty');
+    const whCount = document.getElementById('webhookCount');
+
+    function whEventNames(events) {
+      const map = { star: 'Star', comment: '评论', version: '新版本' };
+      return (events || []).map(function (e) { return map[e] || e; }).join(' / ');
+    }
+
+    function renderWebhooks(hooks) {
+      whList.innerHTML = '';
+      whCount.textContent = hooks.length + ' / 5';
+      whEmpty.style.display = hooks.length ? 'none' : 'block';
+
+      hooks.forEach(function (hook) {
+        const li = document.createElement('li');
+        li.className = 'wh-item';
+
+        const main = document.createElement('div');
+        main.className = 'wh-main';
+
+        const url = document.createElement('div');
+        url.className = 'wh-url';
+        url.textContent = hook.url;
+        main.appendChild(url);
+
+        const meta = document.createElement('div');
+        meta.className = 'wh-meta';
+        const events = document.createElement('span');
+        events.textContent = '事件：' + whEventNames(hook.events);
+        meta.appendChild(events);
+
+        const status = document.createElement('span');
+        status.className = 'wh-status';
+        if (!hook.lastAt) {
+          status.textContent = '尚未触发';
+        } else {
+          status.textContent = '最近：' + hook.lastStatus + ' · ' + formatTime(hook.lastAt);
+          if (/^HTTP 2/.test(hook.lastStatus)) status.classList.add('ok');
+          else if (hook.lastStatus) status.classList.add('bad');
+        }
+        meta.appendChild(status);
+
+        if (hook.secret) {
+          const sign = document.createElement('span');
+          sign.textContent = '已启用签名';
+          meta.appendChild(sign);
+        }
+
+        main.appendChild(meta);
+        li.appendChild(main);
+
+        const ops = document.createElement('div');
+        ops.className = 'wh-ops';
+
+        const testBtn = document.createElement('button');
+        testBtn.className = 'btn btn-mini';
+        testBtn.type = 'button';
+        testBtn.textContent = '测试';
+        testBtn.addEventListener('click', function () { testWebhook(hook, testBtn); });
+        ops.appendChild(testBtn);
+
+        const delBtn = document.createElement('button');
+        delBtn.className = 'btn btn-mini';
+        delBtn.type = 'button';
+        delBtn.textContent = '删除';
+        delBtn.addEventListener('click', function () { removeWebhook(hook); });
+        ops.appendChild(delBtn);
+
+        li.appendChild(ops);
+        whList.appendChild(li);
+      });
+    }
+
+    async function loadWebhooks() {
+      try {
+        const res = await apiFetch(
+          '/api/games/' + encodeURIComponent(projectId) + '/webhooks'
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.ok) renderWebhooks(data.hooks || []);
+      } catch (e) {
+        /* 静默失败，不影响仓库页 */
+      }
+    }
+
+    async function testWebhook(hook, btn) {
+      btn.disabled = true;
+      try {
+        const res = await apiFetch('/api/webhooks/' + encodeURIComponent(hook.id) + '/test', {
+          method: 'POST'
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '发送失败');
+        toast('测试推送已排队，2 秒后刷新看结果');
+        setTimeout(loadWebhooks, 2000);
+      } catch (e) {
+        toast('测试失败：' + e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function removeWebhook(hook) {
+      if (!confirm('删除这个 Webhook 后不再接收推送，确定吗？')) return;
+      try {
+        const res = await apiFetch('/api/webhooks/' + encodeURIComponent(hook.id), {
+          method: 'DELETE'
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '删除失败');
+        renderWebhooks(data.hooks || []);
+        toast('已删除');
+      } catch (e) {
+        toast('删除失败：' + e.message);
+      }
+    }
+
+    function setupWebhooks() {
+      whCard.style.display = 'block';
+      loadWebhooks();
+
+      whForm.addEventListener('submit', async function (event) {
+        event.preventDefault();
+        const url = whUrl.value.trim();
+        if (!url) {
+          whMsg.textContent = '请填写回调地址';
+          return;
+        }
+        const events = Array.prototype.slice
+          .call(whForm.querySelectorAll('.wh-events input:checked'))
+          .map(function (i) { return i.value; });
+        if (!events.length) {
+          whMsg.textContent = '至少勾选一个事件';
+          return;
+        }
+
+        whMsg.textContent = '保存中…';
+        try {
+          const res = await apiFetch(
+            '/api/games/' + encodeURIComponent(projectId) + '/webhooks',
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                url: url,
+                secret: whSecret.value,
+                events: events
+              })
+            }
+          );
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || '保存失败');
+          whUrl.value = '';
+          whSecret.value = '';
+          whMsg.textContent = '已添加';
+          renderWebhooks(data.hooks || []);
+        } catch (e) {
+          whMsg.textContent = '保存失败：' + e.message;
+        }
+      });
     }
 
     (async function init() {

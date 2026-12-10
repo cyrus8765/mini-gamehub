@@ -813,3 +813,132 @@ button.primary:disabled { opacity: .6; cursor: not-allowed; }
   .repo-actions .star-btn { flex: 1 1 100%; }
   .nav { width: 100%; }
 }
+
+/* ---------- 设置页 / 开放平台 ---------- */
+.secret-box {
+  margin: 14px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid #ffd08a;
+  background: #fff8e8;
+  border-radius: 8px;
+}
+.secret-title { font-size: 13px; font-weight: 600; color: #8a5a00; margin-bottom: 10px; }
+.secret-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.secret-row input {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding: 9px 12px;
+  border: 1px solid #e0c98f;
+  border-radius: 6px;
+  background: #fff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+}
+.secret-hint { font-size: 12px; color: #9a7b3d; margin: 8px 0 10px; line-height: 1.6; }
+
+.token-table-wrap { margin-top: 16px; overflow-x: auto; }
+.token-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.token-table th {
+  text-align: left;
+  font-weight: 600;
+  color: #4e5969;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eef0f2;
+  white-space: nowrap;
+}
+.token-table td {
+  padding: 10px;
+  border-bottom: 1px solid #f4f5f7;
+  color: #1f2329;
+  vertical-align: middle;
+}
+.token-table code {
+  background: #f2f3f5;
+  border-radius: 4px;
+  padding: 2px 6px;
+  font-size: 12px;
+}
+
+.usage-code {
+  margin: 10px 0 12px;
+  padding: 14px 16px;
+  background: #1f2329;
+  color: #e8eaed;
+  border-radius: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.75;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+/* ---------- API 文档 ---------- */
+.docs .card { margin-bottom: 18px; }
+.docs p { margin: 8px 0; font-size: 14px; color: #4e5969; line-height: 1.75; }
+.docs code {
+  background: #f2f3f5;
+  border-radius: 4px;
+  padding: 1px 5px;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.api-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+.api-table th {
+  text-align: left;
+  color: #4e5969;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-bottom: 1px solid #eef0f2;
+  white-space: nowrap;
+}
+.api-table td { padding: 9px 10px; border-bottom: 1px solid #f4f5f7; vertical-align: top; }
+.api-table td:first-child {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #3370ff;
+  white-space: nowrap;
+}
+
+/* ---------- Webhook 列表（仓库页） ---------- */
+.wh-events { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; padding-top: 4px; }
+.wh-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #1f2329;
+  cursor: pointer;
+}
+.wh-list { list-style: none; margin: 16px 0 0; padding: 0; }
+.wh-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0;
+  border-top: 1px solid #f2f3f5;
+}
+.wh-main { min-width: 0; flex: 1; }
+.wh-url {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 13px;
+  color: #1f2329;
+  word-break: break-all;
+}
+.wh-meta {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  font-size: 12px;
+  color: #86909c;
+}
+.wh-status.ok { color: #1a7f37; }
+.wh-status.bad { color: #d1242f; }
+.wh-ops { display: flex; gap: 8px; flex-shrink: 0; }
+
+@media (max-width: 767px) {
+  .wh-item { flex-wrap: wrap; }
+  .wh-ops { width: 100%; }
+  .secret-row input { flex: 1 1 100%; }
+  .docs .usage-code { font-size: 11.5px; }
+}
