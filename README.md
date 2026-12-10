@@ -1,12 +1,12 @@
 # Mini GameHub
 
-**当前版本：v2.7.0**  
+**当前版本：v2.8.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，PAT + Webhook 的开放平台能力，以及“一句话生成小游戏”的 AI 创建。
 
 - 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）+ @aws-sdk/client-s3（对象存储）
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
 - 存储：元数据在 **SQLite（`database.db`）**；项目文件默认落 `uploads/`，也可切到 **S3 兼容对象存储**（`storage.js`，支持 OSS / COS / AWS S3 / MinIO），预览走 302 跳转到桶或 CDN
-- 端口：3000
+- 端口：3000（生产用 Docker + Nginx 反代，见 [DEPLOY.md](DEPLOY.md)）
 
 ## 启动
 
@@ -18,6 +18,34 @@ npm start
 打开 http://localhost:3000 。
 
 首次启动会自动创建 `database.db` 并建表，无需手动初始化。
+
+## 生产部署（Docker + Nginx）
+
+一条命令拉起「Nginx + Node + SQLite 数据卷」，含 Gzip、`/play` 缓存、CSP/安全头、Let's Encrypt HTTPS。
+完整步骤（买服务器 → 域名解析 → Docker → 证书 → 备份 → 排错）见 **[DEPLOY.md](DEPLOY.md)**。
+
+```bash
+cp .env.production.example .env.production
+sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 48)|" .env.production
+vim .env.production                 # 填 DOMAIN / ACME_EMAIL
+
+docker compose up -d --build        # 首页 http://服务器IP
+./deploy/init-letsencrypt.sh        # 签证书 + 切 HTTPS
+./deploy/deploy.sh                  # 以后的更新：备份 → 构建 → 滚动重启 → 冒烟
+./deploy/backup.sh                  # 手动备份，默认保留 14 份
+```
+
+| 文件 | 作用 |
+|---|---|
+| `Dockerfile` | `node:22-alpine` 两阶段构建，builder 里编译 better-sqlite3，运行镜像不带编译工具链 |
+| `docker-compose.yml` | app + nginx + certbot（tools profile），命名卷 `app-data` / `nginx-cache` / `certbot-*` |
+| `deploy/nginx/nginx.conf` | worker/日志/Gzip/缓存区/upstream |
+| `deploy/nginx/conf.d/default.conf` | HTTP 站点：反代、`/play` 缓存、静态缓存、CSP 与安全头 |
+| `deploy/nginx/conf.d/https.conf.example` | 443 站点模板（`__DOMAIN__` 占位，脚本自动替换） |
+| `deploy/nginx/conf.d/play-domain.conf.example` | 可选：`play.` 子域物理隔离 + CORS |
+| `deploy/deploy.sh` / `backup.sh` / `init-letsencrypt.sh` | 部署、备份、证书三条脚本 |
+
+数据都在 `/data`（环境变量 `DATA_DIR`）：`database.db`、`uploads/`、`.jwt-secret`。容器可随时重建，卷不丢。
 
 ### 从老的 JSON 数据迁移（可选）
 
@@ -505,6 +533,7 @@ WEBHOOK_ALLOW_PRIVATE=1 npm start
 
 ## 版本历史
 
+- **v2.8.0**：生产部署——新增 `Dockerfile`（node:22-alpine 两阶段构建：builder 装 python3/make/g++ 编译 better-sqlite3，runtime 只留 node_modules，非 root 运行 + tini + HEALTHCHECK）、`docker-compose.yml`（app + nginx + certbot，命名卷 `app-data`/`nginx-cache`/`certbot-conf`）、`deploy/nginx/` 全套配置（Gzip、`/play` 代理缓存 10 分钟且 `?_t=` 绕过、`/icons`/`/vendor` 长缓存、`app.css`/`app.js` no-cache、`service-worker.js` no-store、主站 CSP + HSTS + nosniff、可选 `play.` 子域物理隔离与 CORS）、`deploy/deploy.sh`（备份→构建→健康等待→冒烟→回滚）、`deploy/backup.sh`（SQLite 在线备份 API + uploads 打包 + 保留 N 份）、`deploy/init-letsencrypt.sh`（占位证书破解「证书不存在 nginx 起不来」死锁 → webroot 签发 → reload）；服务端新增 `DATA_DIR`（默认仍是项目根，容器里为 `/data`）与 `TRUST_PROXY`（默认信任一跳反代）；新增 `DEPLOY.md` 全流程手册与 `.env.production.example`
 - **v2.7.0**：对象存储——新增 `storage.js`（S3 兼容驱动，支持 OSS/COS/AWS S3/MinIO），`STORAGE_DRIVER=s3` 时 zip 解压到临时目录后逐对象推送（`games/<id>/v<n>/<path>`），原始 zip 存 `v<n>.zip`；`/play/*` 改为 HeadObject 校验后 302 到桶/CDN（私有桶走预签名）；树/源码/README/在线编辑/下载/删除/AI 生成全部接对象存储；新增 `game_versions.storage|manifest|zipKey` 与 `games.storage` 增量迁移、`.env.example` 配置模板、仓库页「☁ 云端存储」徽标；本地模式行为不变
 - **v2.6.0**：AI 生成小游戏——`POST /api/ai/generate` 调 OpenAI 兼容接口（DeepSeek 默认）生成 `index.html/style.css/script.js`，四层 JSON 解析兜底（剥围栏 / 括号配平 / 修尾逗号与中文引号 / 代码块拼装），自动落盘建项目并触发 Webhook；新增 `/ai-create` 页面（快捷模板、进度条 Loading、3 秒自动跳仓库、最近生成记录）、`ai_generations` 表与 24h 配额、`/api/ai/status`、`/api/ai/history`；service worker 版本号同步到 v2.6.0，并把 css/js 改为网络优先（之前缓存优先会让发版后的老用户持续吃到旧样式）；首页 tabs 旁新增「✨ AI 生成游戏」入口
 - **v2.5.0**：开放平台——新增 `user_tokens`（PAT 只存 SHA-256 哈希、明文仅展示一次、60 秒节流更新 `lastUsedAt`）与 `webhooks` 表；鉴权中间件同时支持 `Authorization: Bearer <JWT>` 与 `Authorization: token <PAT>`，PAT 可直接走 `/api/upload` 发版；Star / 评论 / 发版事件触发异步 Webhook（内存队列 3 并发、5 秒超时、`X-GameHub-Signature-256` HMAC 签名、内网地址与重定向防护）；新增 `/settings` 开发者设置页、仓库页 Webhook 卡片与 `/api-docs` 文档页

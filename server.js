@@ -19,10 +19,11 @@ const APP_VERSION = (() => {
     return '0.0.0';
   }
 })();
-const UPLOAD_DIR = path.join(ROOT, 'uploads');
+// 数据目录：容器部署时用 DATA_DIR=/data 把 SQLite、上传文件、JWT 密钥都放进挂载卷
+const DATA_DIR = path.resolve(process.env.DATA_DIR || ROOT);
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const TMP_DIR = path.join(UPLOAD_DIR, '_tmp');
-// 老数据文件：仅迁移脚本 migrate.js 使用，服务运行时不再读写
-const SECRET_FILE = path.join(ROOT, '.jwt-secret');
+const SECRET_FILE = path.join(DATA_DIR, '.jwt-secret');
 
 const TOKEN_TTL = '7d';
 const BCRYPT_ROUNDS = 10;
@@ -53,7 +54,7 @@ const PLAY_CSP = [
 ].join('; ');
 
 // ---------- 目录与文件初始化 ----------
-for (const dir of [UPLOAD_DIR, TMP_DIR]) {
+for (const dir of [DATA_DIR, UPLOAD_DIR, TMP_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
@@ -185,7 +186,9 @@ function normalizeProject(g) {
 // ==================== SQLite 数据层 ====================
 // 所有结构化数据都落在 database.db；uploads/ 里只放项目文件本体。
 const Database = require('better-sqlite3');
-const DB_FILE = path.join(ROOT, 'database.db');
+const DB_FILE = process.env.DB_FILE
+  ? path.resolve(process.env.DB_FILE)
+  : path.join(DATA_DIR, 'database.db');
 const db = new Database(DB_FILE);
 db.pragma('journal_mode = WAL'); // 读写并发更友好
 db.pragma('synchronous = NORMAL');
@@ -1513,6 +1516,8 @@ function parseTags(input) {
 }
 
 const app = express();
+// 生产环境跑在 Nginx 反代后面：信任一跳代理，req.ip / X-Forwarded-* 才是真实客户端
+app.set('trust proxy', Number(process.env.TRUST_PROXY ?? 1));
 app.use(express.json({ limit: '3mb' })); // 在线编辑单文件最大 2MB，留点余量
 
 // ---------- PWA：manifest 与 service worker 用正确的 MIME 托管 ----------
@@ -3691,6 +3696,7 @@ try {
 app.listen(PORT, () => {
   const st = objectStorage.config();
   console.log(`Mini GameHub v${APP_VERSION} 已启动: http://localhost:${PORT}`);
+  console.log(`[data] ${DATA_DIR}（database.db / uploads/）`);
   console.log(
     st.driver === 's3'
       ? `[storage] s3 · bucket=${st.bucket} · endpoint=${st.endpoint}${st.publicBase ? ' · cdn=' + st.publicBase : ''}`
