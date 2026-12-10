@@ -86,8 +86,12 @@
 
     <!-- 列表 -->
     <div class="card" style="margin-top:20px">
+      <div class="tabs" id="tabs">
+        <button type="button" class="tab is-active" data-tab="all">全部作品</button>
+        <button type="button" class="tab" data-tab="feed">关注动态</button>
+      </div>
       <div class="section-head">
-        <h2>游戏列表</h2>
+        <h2 id="listTitle">游戏列表</h2>
         <span class="count" id="count">0 个</span>
       </div>
       <div class="grid" id="gameList"></div>
@@ -114,8 +118,11 @@
     const uploadTitle = document.getElementById('uploadTitle');
     const nameRequired = document.getElementById('nameRequired');
     const fileHint = document.getElementById('fileHint');
+    const tabsEl = document.getElementById('tabs');
+    const listTitle = document.getElementById('listTitle');
 
     let currentUser = null;
+    let activeTab = 'all';
 
     // ?update=<gameId> → 更新版本模式
     const params = new URLSearchParams(location.search);
@@ -129,9 +136,10 @@
       msgEl.className = 'msg' + (type ? ' ' + type : '');
     }
 
-    function render(games) {
+    function render(games, emptyText) {
       listEl.innerHTML = '';
       countEl.textContent = games.length + ' 个';
+      emptyEl.textContent = emptyText || '还没有游戏，先上传一个吧';
       emptyEl.style.display = games.length ? 'none' : 'block';
       games.forEach(function (game) {
         listEl.appendChild(
@@ -152,6 +160,51 @@
         setMsg('列表加载失败：' + e.message, 'err');
       }
     }
+
+    // 关注动态：调用 /api/feed
+    async function loadFeed() {
+      if (!currentUser) {
+        listEl.innerHTML = '';
+        countEl.textContent = '0 个';
+        emptyEl.textContent = '登录后才能看到你关注的人都在做什么。';
+        emptyEl.style.display = 'block';
+        return;
+      }
+      try {
+        const res = await apiFetch('/api/feed');
+        if (res.status === 401) {
+          render([], '登录状态已过期，请重新登录。');
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '加载失败');
+        const games = data.games || [];
+        render(
+          games,
+          data.followingCount
+            ? '你关注的人还没有发布新作品。'
+            : '还没有关注任何人，去游戏详情页点作者名字，进主页关注 Ta。'
+        );
+      } catch (e) {
+        setMsg('动态加载失败：' + e.message, 'err');
+      }
+    }
+
+    function setTab(tab) {
+      activeTab = tab;
+      Array.prototype.forEach.call(tabsEl.querySelectorAll('.tab'), function (btn) {
+        btn.classList.toggle('is-active', btn.getAttribute('data-tab') === tab);
+      });
+      listTitle.textContent = tab === 'feed' ? '关注动态' : '游戏列表';
+      if (tab === 'feed') loadFeed();
+      else loadGames();
+    }
+
+    tabsEl.addEventListener('click', function (event) {
+      const btn = event.target.closest('.tab');
+      if (!btn) return;
+      setTab(btn.getAttribute('data-tab'));
+    });
 
     // ---------- 更新版本模式 ----------
     async function enterUpdateMode() {
@@ -286,7 +339,7 @@
           loginTip.appendChild(loginLink);
         }
       }
-      loadGames();
+      setTab('all');
     })();
   </script>
 </body>

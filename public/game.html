@@ -942,7 +942,20 @@
         document.getElementById('repoBadge').textContent = game.isZip
           ? '多文件项目 · ' + (game.fileCount || 0) + ' 个文件'
           : '单文件';
-        document.getElementById('repoAuthor').textContent = '作者：' + game.author;
+        // 作者名可点击 → 用户主页
+        const authorEl = document.getElementById('repoAuthor');
+        authorEl.textContent = '';
+        const authorName = String(game.author || '').trim();
+        if (authorName && authorName !== '匿名') {
+          authorEl.appendChild(document.createTextNode('作者：'));
+          const a = document.createElement('a');
+          a.className = 'author-link';
+          a.href = userUrl(authorName);
+          a.textContent = authorName;
+          authorEl.appendChild(a);
+        } else {
+          authorEl.textContent = '作者：' + (authorName || '匿名');
+        }
         document.getElementById('repoPlays').textContent = '▶ ' + game.plays + ' 次游玩';
         document.getElementById('repoSize').textContent =
           '更新于 ' + (formatTime(game.updatedAt) || '未知') +

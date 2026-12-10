@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>用户主页 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap">
+    <div class="tip" id="notFound" style="display:none">
+      用户不存在，<a href="/">回首页</a>
+    </div>
+
+    <div class="card user-head" id="userCard" style="display:none">
+      <div class="user-avatar" id="avatar">?</div>
+      <div class="user-main">
+        <h1 class="user-name" id="userName">—</h1>
+        <div class="user-meta" id="userMeta"></div>
+        <div class="user-stats">
+          <span><strong id="statGames">0</strong> 作品</span>
+          <span><strong id="statStars">0</strong> Star</span>
+          <span><strong id="statFollowers">0</strong> 粉丝</span>
+          <span><strong id="statFollowing">0</strong> 关注</span>
+        </div>
+      </div>
+      <div class="user-actions" id="userActions"></div>
+    </div>
+
+    <div class="msg" id="msg"></div>
+
+    <div class="card" id="gamesCard" style="display:none;margin-top:20px">
+      <div class="section-head">
+        <h2>Ta 的作品</h2>
+        <span class="count" id="gamesCount">0 个</span>
+      </div>
+      <div class="grid" id="gamesGrid"></div>
+      <div class="empty" id="gamesEmpty">还没有发布作品</div>
+    </div>
+
+    <div class="card" id="starsCard" style="display:none;margin-top:20px">
+      <div class="section-head">
+        <h2>Ta Star 过的</h2>
+        <span class="count" id="starsCount">0 个</span>
+      </div>
+      <div class="grid" id="starsGrid"></div>
+      <div class="empty" id="starsEmpty">还没有 Star 过任何项目</div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    const navEl = document.getElementById('nav');
+    const userCard = document.getElementById('userCard');
+    const avatarEl = document.getElementById('avatar');
+    const nameEl = document.getElementById('userName');
+    const metaEl = document.getElementById('userMeta');
+    const statGames = document.getElementById('statGames');
+    const statStars = document.getElementById('statStars');
+    const statFollowers = document.getElementById('statFollowers');
+    const statFollowing = document.getElementById('statFollowing');
+    const actionsEl = document.getElementById('userActions');
+    const msgEl = document.getElementById('msg');
+    const gamesCard = document.getElementById('gamesCard');
+    const gamesGrid = document.getElementById('gamesGrid');
+    const gamesCount = document.getElementById('gamesCount');
+    const gamesEmpty = document.getElementById('gamesEmpty');
+    const starsCard = document.getElementById('starsCard');
+    const starsGrid = document.getElementById('starsGrid');
+    const starsCount = document.getElementById('starsCount');
+    const starsEmpty = document.getElementById('starsEmpty');
+    const notFound = document.getElementById('notFound');
+
+    const username = decodeURIComponent((location.pathname.split('/u/')[1] || '').split('/')[0] || '');
+
+    let currentUser = null;
+    let profile = null;
+
+    function setMsg(text, type) {
+      msgEl.textContent = text || '';
+      msgEl.className = 'msg' + (type ? ' ' + type : '');
+    }
+
+    function formatDate(iso) {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return '';
+      const pad = (n) => (n < 10 ? '0' + n : '' + n);
+      return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+    }
+
+    function renderGrid(gridEl, countEl, emptyEl, games, emptyText, onChanged) {
+      gridEl.innerHTML = '';
+      countEl.textContent = games.length + ' 个';
+      if (emptyText) emptyEl.textContent = emptyText;
+      emptyEl.style.display = games.length ? 'none' : 'block';
+      games.forEach(function (game) {
+        gridEl.appendChild(
+          buildGameCard(game, {
+            currentUser: currentUser,
+            onDeleted: onChanged
+          })
+        );
+      });
+    }
+
+    // 关注 / 取关按钮
+    function renderActions() {
+      actionsEl.innerHTML = '';
+      if (!profile) return;
+
+      if (!currentUser) {
+        const login = document.createElement('a');
+        login.className = 'follow-btn';
+        login.href = '/auth?next=' + encodeURIComponent(location.pathname);
+        login.textContent = '登录后关注';
+        actionsEl.appendChild(login);
+        return;
+      }
+
+      if (profile.isSelf) {
+        const self = document.createElement('span');
+        self.className = 'follow-btn is-self';
+        self.textContent = '这是你自己';
+        actionsEl.appendChild(self);
+        return;
+      }
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'follow-btn' + (profile.isFollowing ? ' is-following' : ' is-primary');
+      btn.textContent = profile.isFollowing ? '已关注' : '关注';
+      btn.addEventListener('click', async function () {
+        btn.disabled = true;
+        try {
+          const res = await apiFetch(
+            '/api/users/' + encodeURIComponent(profile.user.username) + '/follow',
+            { method: 'POST' }
+          );
+          if (res.status === 401) {
+            location.href = '/auth?next=' + encodeURIComponent(location.pathname);
+            return;
+          }
+          const data = await res.json();
+          if (!res.ok || !data.ok) throw new Error(data.error || '操作失败');
+          profile.isFollowing = data.following;
+          statFollowers.textContent = data.followerCount;
+          setMsg(data.following ? '已关注 ' + profile.user.username : '已取消关注', 'ok');
+          renderActions();
+        } catch (e) {
+          setMsg(e.message, 'err');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+      actionsEl.appendChild(btn);
+    }
+
+    function paint(data) {
+      profile = data;
+      const user = data.user;
+      document.title = user.username + ' · Mini GameHub';
+      nameEl.textContent = user.username;
+      avatarEl.textContent = user.initial || '?';
+      metaEl.textContent = user.createdAt ? '加入于 ' + formatDate(user.createdAt) : '';
+      statGames.textContent = data.stats.games;
+      statStars.textContent = data.stats.stars;
+      statFollowers.textContent = data.stats.followers;
+      statFollowing.textContent = data.stats.following;
+      userCard.style.display = 'flex';
+      renderActions();
+
+      gamesCard.style.display = 'block';
+      renderGrid(
+        gamesGrid,
+        gamesCount,
+        gamesEmpty,
+        data.games || [],
+        data.isSelf ? '你还没有发布作品，去首页上传一个吧' : 'Ta 还没有发布作品',
+        loadProfile
+      );
+
+      starsCard.style.display = 'block';
+      renderGrid(
+        starsGrid,
+        starsCount,
+        starsEmpty,
+        data.starredGames || [],
+        '还没有 Star 过任何项目',
+        loadProfile
+      );
+    }
+
+    async function loadProfile() {
+      try {
+        const res = await apiFetch('/api/users/' + encodeURIComponent(username));
+        if (res.status === 404) {
+          notFound.style.display = 'block';
+          userCard.style.display = 'none';
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '加载失败');
+        paint(data);
+      } catch (e) {
+        setMsg('加载失败：' + e.message, 'err');
+      }
+    }
+
+    (async function init() {
+      currentUser = await loadMe();
+      renderNav(navEl, currentUser);
+      if (!username) {
+        notFound.style.display = 'block';
+        return;
+      }
+      loadProfile();
+    })();
+  </script>
+</body>
+</html>

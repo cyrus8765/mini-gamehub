@@ -91,6 +91,37 @@ function renderNav(container, user) {
   }
 }
 
+// 用户名 → 用户主页地址
+function userUrl(username) {
+  return '/u/' + encodeURIComponent(String(username || '').trim());
+}
+
+// 用户名 → 头像首字母（中文取首字，英文转大写）
+function userInitial(username) {
+  const name = String(username || '').trim();
+  return name ? name.charAt(0).toUpperCase() : '?';
+}
+
+// 作者行：默认是纯文本，传 link=true 且作者有效时渲染成主页链接
+function buildAuthorLine(username, options) {
+  const opts = options || {};
+  const row = document.createElement('div');
+  row.className = 'game-author';
+  const name = String(username || '').trim();
+
+  if (opts.link !== false && name && name !== '匿名') {
+    row.appendChild(document.createTextNode('作者：'));
+    const a = document.createElement('a');
+    a.className = 'author-link';
+    a.href = userUrl(name);
+    a.textContent = name;
+    row.appendChild(a);
+  } else {
+    row.textContent = '作者：' + (name || '匿名');
+  }
+  return row;
+}
+
 function formatSize(bytes) {
   if (!bytes && bytes !== 0) return '';
   if (bytes < 1024) return bytes + ' B';
@@ -129,9 +160,7 @@ function buildGameCard(game, options) {
   title.className = 'game-title';
   title.textContent = game.name;
 
-  const author = document.createElement('div');
-  author.className = 'game-author';
-  author.textContent = '作者：' + game.author;
+  const author = buildAuthorLine(game.author);
 
   const badge = document.createElement('div');
   badge.className = 'game-badge';
