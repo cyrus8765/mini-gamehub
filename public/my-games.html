@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>我的游戏 · Mini GameHub</title>
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Mini GameHub</a>
+    <div class="nav" id="nav"></div>
+  </header>
+
+  <div class="wrap">
+    <h1>我的游戏</h1>
+    <div class="sub" id="whoami">只显示你上传的作品</div>
+
+    <div class="tip" id="needLogin" style="display:none">
+      需要登录才能看这个页面。<a href="/auth?next=/my-games">去登录 / 注册 ›</a>
+    </div>
+
+    <div class="card" id="listCard" style="display:none">
+      <div class="section-head">
+        <h2>我上传的</h2>
+        <span class="count" id="count">0 个</span>
+      </div>
+      <div class="grid" id="gameList"></div>
+      <div class="empty" id="emptyTip">你还没有上传游戏，<a href="/">回首页传一个</a></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+  <script>
+    const navEl = document.getElementById('nav');
+    const listEl = document.getElementById('gameList');
+    const countEl = document.getElementById('count');
+    const emptyEl = document.getElementById('emptyTip');
+    const whoEl = document.getElementById('whoami');
+    const needLogin = document.getElementById('needLogin');
+    const listCard = document.getElementById('listCard');
+
+    let currentUser = null;
+
+    function render(games) {
+      listEl.innerHTML = '';
+      countEl.textContent = games.length + ' 个';
+      emptyEl.style.display = games.length ? 'none' : 'block';
+      games.forEach(function (game) {
+        listEl.appendChild(
+          buildGameCard(game, {
+            currentUser: currentUser,
+            onDeleted: function () { loadMine(); }
+          })
+        );
+      });
+    }
+
+    async function loadMine() {
+      try {
+        const res = await apiFetch('/api/my-games');
+        if (res.status === 401) {
+          showLoginRequired();
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '加载失败');
+        render(data.games || []);
+      } catch (e) {
+        whoEl.textContent = '加载失败：' + e.message;
+      }
+    }
+
+    function showLoginRequired() {
+      needLogin.style.display = 'block';
+      listCard.style.display = 'none';
+      whoEl.textContent = '未登录';
+    }
+
+    (async function init() {
+      currentUser = await loadMe();
+      renderNav(navEl, currentUser);
+
+      if (!currentUser) {
+        showLoginRequired();
+        return;
+      }
+
+      whoEl.textContent = '当前账号：' + currentUser.username;
+      needLogin.style.display = 'none';
+      listCard.style.display = 'block';
+      loadMine();
+    })();
+  </script>
+</body>
+</html>
