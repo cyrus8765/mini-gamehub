@@ -1,5 +1,8 @@
 node_modules/
 uploads/*
 !uploads/.gitkeep
+data.json
+users.json
+.jwt-secret
 npm-debug.log*
 .DS_Store

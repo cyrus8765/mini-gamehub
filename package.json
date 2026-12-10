@@ -1,14 +1,20 @@
 {
   "name": "mini-gamehub",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "HTML5 小游戏发布平台（最小可运行版）",
+  "description": "HTML5 项目托管平台：单文件/ZIP 多文件上传、版本管理、文件树与 README、在线预览、账号系统、Star 与评论、CodeMirror 在线编辑",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "dependencies": {
+    "@highlightjs/cdn-assets": "^11.12.0",
+    "adm-zip": "^0.6.1",
+    "bcryptjs": "^3.0.3",
+    "codemirror": "^5.65.16",
     "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.3",
+    "marked": "^18.4.1",
     "multer": "^1.4.5-lts.1"
   }
 }
