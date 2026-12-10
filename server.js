@@ -31,6 +31,26 @@ const MAX_UNZIP_FILES = 3000;
 const MAX_BLOB_BYTES = 1024 * 1024;
 const JUNK_NAMES = new Set(['__MACOSX', '.DS_Store', 'Thumbs.db', 'desktop.ini']);
 
+// ---------- 沙箱 / PWA 相关 ----------
+// 把游戏挪到独立域名（如 https://play.example.com）后，这里填它，前端会自动用绝对地址嵌入
+const PLAY_ORIGIN = String(process.env.PLAY_ORIGIN || '').replace(/\/+$/, '');
+// 主站地址：独立播放域名时，允许主站把 /play 页面放进 iframe
+const MAIN_ORIGIN = String(process.env.MAIN_ORIGIN || '').replace(/\/+$/, '');
+
+// 游戏预览的 CSP：允许内联样式/脚本、eval、data:、blob:，游戏可以加载自己的资源
+const PLAY_CSP = [
+  "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:",
+  "style-src 'self' 'unsafe-inline' data: blob:",
+  "img-src 'self' data: blob:",
+  "media-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self' data: blob:",
+  "worker-src 'self' blob:",
+  // 默认 default-src 会连带约束 frame-ancestors，这里显式放开：只允许本站 / 指定主站嵌入
+  "frame-ancestors 'self'" + (MAIN_ORIGIN ? ' ' + MAIN_ORIGIN : '')
+].join('; ');
+
 // ---------- 目录与文件初始化 ----------
 for (const dir of [UPLOAD_DIR, TMP_DIR]) {
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
@@ -983,6 +1003,23 @@ function parseTags(input) {
 
 const app = express();
 app.use(express.json({ limit: '3mb' })); // 在线编辑单文件最大 2MB，留点余量
+
+// ---------- PWA：manifest 与 service worker 用正确的 MIME 托管 ----------
+// 必须放在 express.static 之前，否则 manifest 会被当成 application/json
+app.get('/manifest.json', (req, res) => {
+  res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.sendFile(path.join(ROOT, 'public', 'manifest.json'));
+});
+
+app.get('/service-worker.js', (req, res) => {
+  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+  // 允许 SW 控制整个站点（放在根路径其实默认就是这个作用域，写出来更明确）
+  res.setHeader('Service-Worker-Allowed', '/');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  res.sendFile(path.join(ROOT, 'public', 'service-worker.js'));
+});
+
 app.use(express.static(path.join(ROOT, 'public')));
 
 // 代码高亮资源走本地依赖
@@ -1000,7 +1037,12 @@ if (fs.existsSync(CM_DIR)) {
 // ==================== 账号 ====================
 // 版本信息：前端/运维都能查
 app.get('/api/version', (req, res) => {
-  res.json({ ok: true, name: 'Mini GameHub', version: APP_VERSION });
+  res.json({
+    ok: true,
+    name: 'Mini GameHub',
+    version: APP_VERSION,
+    playOrigin: PLAY_ORIGIN || '' // 空字符串表示与主站同源
+  });
 });
 
 app.post('/api/auth/register', async (req, res) => {
@@ -1897,6 +1939,16 @@ app.get('/g/:id/blob/*', (req, res) => {
 // /play/<id>/v/<n>/      指定版本入口
 // /play/<id>/<path>      当前版本内的其它静态文件
 // /play/<id>/v/<n>/<p>   指定版本内的其它静态文件
+// 游戏预览统一安全头：CSP 限制能加载什么，同时禁止被嗅探
+app.use('/play', (req, res, next) => {
+  res.setHeader('Content-Security-Policy', PLAY_CSP);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  // 独立播放域名时，允许主站跨域嵌入
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  next();
+});
+
 app.use('/play', (req, res) => {
   const raw = decodeURIComponent(req.path || '/');
   const segments = raw.split('/').filter(Boolean);

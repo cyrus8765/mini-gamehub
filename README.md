@@ -1,6 +1,6 @@
 # Mini GameHub
 
-**当前版本：v2.3.0**  
+**当前版本：v2.4.0**  
 最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜与关注动态。
 
 - 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3
@@ -33,6 +33,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 
 - 注册 / 登录 / 退出（JWT + bcrypt，token 存 localStorage）
 - Explore 探索：关键词搜索（项目名 + 简介）、热门标签云、排序（最新 / 最多 Star / 最多游玩）、最近 7 天 Star 增长榜（Trending 横向卡片）
+- 沙箱预览：仓库页「站内试玩」用 `sandbox="allow-scripts allow-same-origin allow-forms allow-modals"` 的 iframe 跑游戏，`/play/*` 全部响应带 CSP；配置 `PLAY_ORIGIN` 可把游戏挪到独立域名做物理隔离
+- PWA：`manifest.json` + `service-worker.js`，可「安装到桌面」，离线也能打开首页；手机端（<768px）文件树与编辑器改为上下排列
 - 上传：`.zip` 前端项目自动解压到 `uploads/<projectId>/v<n>/`；单个 `.html` 走老逻辑
 - 版本管理：每次上传带 `gameId` 就是发布新版本，仓库页可以切换任意历史版本查看代码和 README，下载也是按版本打包
 - 仓库主页 `/g/:id`：文件树 + README.md 渲染（marked）+ 版本下拉 + 在线运行 / 下载源码 / 发布新版本 / 复制链接
@@ -104,6 +106,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 上传、编辑、删除都要 JWT；编辑和删除文件额外校验项目 `userId`（只有作者能改）
 - 文件编辑路径做双重校验：`normalizeEditPath()` 先挡 `..`、绝对路径、隐藏文件，`safeJoin()` 再确认最终绝对路径没跑出 `uploads/<id>/v<n>/`
 - 在线编辑单文件上限 2MB，请求体超限返回 413 JSON（不吐 HTML 错误页）
+- `/play/*` 响应头带严格 CSP（`default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:` + 各资源指令）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`
+- 站内预览 iframe 强制 `sandbox`，`referrerpolicy="no-referrer"`；生产环境建议配独立播放域名（见下文 Nginx 片段），彻底切断与主站的同源关系
 - 搜索的动态 SQL 只拼 WHERE 片段，所有值都是 `?` 占位符；`ORDER BY` 用白名单映射（`latest`/`stars`/`plays`），无法注入；`LIKE` 的 `%`、`_`、`\\` 会被转义并配 `ESCAPE` 子句
 - 搜索关键词与标签长度在接口层截断（60 / 24 字符），列表最多返回 200 条
 
@@ -154,6 +158,96 @@ mini-gamehub/
     app.js / app.css   # 公共脚本与样式
 ```
 
+## 安全隔离与部署
+
+### 1. 预览沙箱
+
+游戏页面（`/play/*`）的每个响应都带：
+
+```
+Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; script-src 'self' ...; frame-ancestors 'self'
+X-Content-Type-Options: nosniff
+Referrer-Policy: no-referrer
+Cross-Origin-Resource-Policy: cross-origin
+```
+
+前端嵌入时：
+
+```html
+<iframe src="/play/<id>/"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
+        referrerpolicy="no-referrer"
+        allow="autoplay; fullscreen; gamepad"></iframe>
+```
+
+> ⚠️ `allow-scripts` + `allow-same-origin` 同时存在时，同源游戏脚本仍可能摸到父页面（Chrome 控制台会明确警告）。浏览器层真正的解决方案是把游戏放到**独立域名**：见下一节。若你能接受部分老游戏失效，可以把 `allow-same-origin` 去掉，隔离立即生效。
+
+### 2. Nginx：把 /play/* 映射到独立子域名
+
+```nginx
+# ---------- 主站 ----------
+server {
+    listen 443 ssl http2;
+    server_name gamehub.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 主站页面允许把播放域名嵌进 iframe
+    add_header Content-Security-Policy "frame-src 'self' https://play.example.com" always;
+}
+
+# ---------- 播放域名：只暴露 /play，其他一律 404 ----------
+server {
+    listen 443 ssl http2;
+    server_name play.example.com;
+
+    # 独立域名 = 独立 origin：游戏脚本拿不到主站 Cookie / localStorage
+    add_header Content-Security-Policy "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:" always;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Referrer-Policy no-referrer always;
+    # 允许主站跨域嵌入
+    add_header Cross-Origin-Resource-Policy cross-origin always;
+
+    location / {
+        proxy_pass http://127.0.0.1:3000/play/;   # 注意末尾斜杠：/  ->  /play/
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_hide_header Set-Cookie;             # 双保险：别把主站 Cookie 泄给播放域
+    }
+
+    location = /manifest.json { return 404; }
+    location = /service-worker.js { return 404; }
+}
+```
+
+配套改两处环境变量再启动：
+
+```bash
+PLAY_ORIGIN=https://play.example.com MAIN_ORIGIN=https://gamehub.example.com npm start
+```
+
+- `PLAY_ORIGIN` 会让 `/api/version` 返回播放域名，仓库页自动把 iframe / 新窗口地址换成绝对地址
+- `MAIN_ORIGIN` 会加进 `frame-ancestors`，否则主站会被 CSP 挡住
+
+### 3. PWA
+
+- `manifest.json`：名称 Mini GameHub、`display: standalone`、`start_url: /`、192/512 与 maskable 图标、三个快捷方式
+- `service-worker.js`：安装时预缓存外壳（HTML/CSS/JS/图标），导航请求网络优先、失败回落缓存，静态资源 stale-while-revalidate，`/api/*`、`/play/*`、`/vendor/*` 一律不缓存
+- 首页注册：`navigator.serviceWorker.register('/service-worker.js', { scope: '/', updateViaCache: 'none' })`，并监听 `beforeinstallprompt` 显示「安装应用」按钮（iOS 走「添加到主屏幕」提示）
+- 服务端专门托管这两个文件，MIME 正确：`/manifest.json` → `application/manifest+json`，`/service-worker.js` → `application/javascript` 且带 `Service-Worker-Allowed: /`
+
+### 4. 移动端（< 768px）
+
+- 仓库页 `.repo-layout` 由两列变单列：文件树在上（限高 260px 可滚动）、README 在下
+- 编辑器整块占满，工具栏换行，编辑区 `.CodeMirror` 固定 320px、textarea 最小 300px，按钮两列排布
+- 顶栏不再吸顶、探索区卡片收窄、搜索与排序下拉竖排、用户主页头部堆叠
+
 ## 已知取舍
 
 - SQLite 单文件、WAL 模式，单机几千并发读没问题；写是串行的但 `better-sqlite3` 是同步 API，单进程内不会互相覆盖
@@ -165,6 +259,7 @@ mini-gamehub/
 
 ## 版本历史
 
+- **v2.4.0**：安全与 PWA——`/play/*` 全量 CSP + 安全响应头，仓库页新增「站内试玩」沙箱 iframe（sandbox + no-referrer），支持 `PLAY_ORIGIN` 独立播放域名（附 Nginx 配置）；新增 `manifest.json`、`service-worker.js`（外壳预缓存 + 离线首页 + 安装提示），服务端按正确 MIME 托管；移动端 <768px 文件树/编辑器改为上下排列
 - **v2.3.0**：Explore 探索——`/api/games` 支持 `keyword` / `tag` / `sort`（名称与简介 LIKE 匹配、标签精确匹配、按 Star 或游玩数排序，动态 SQL 全参数绑定）；新增 `/api/trending`（7 天 Star 增长榜）与 `/api/tags`（标签云）；首页加搜索框（500ms 防抖）、标签云、排序菜单与 Trending 横向卡片
 - **v2.2.0**：用户主页与关注体系——新增 `follows` 表、`/api/users/:username`（作品 / Star / 粉丝 / 关注四类计数，JOIN 查询）、`/api/users/:username/follow` 关注切换、`/api/feed` 关注动态；新增 `/u/:username` 页面，首页加「关注动态」Tab，卡片与仓库页作者名可点进主页
 - **v2.1.0**：数据层从 `data.json` / `users.json` 全量迁移到 SQLite（better-sqlite3），users / games / game_versions / stars / comments 五张表、外键级联、WAL；所有读写改用 prepared statement；新增 `migrate.js` 一键导入老数据；接口返回结构保持不变，前端零改动
