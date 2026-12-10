@@ -1,7 +1,7 @@
 # Mini GameHub
 
-**当前版本：v2.2.0**  
-最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行。
+**当前版本：v2.3.0**  
+最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜与关注动态。
 
 - 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
@@ -32,6 +32,7 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 ## 功能
 
 - 注册 / 登录 / 退出（JWT + bcrypt，token 存 localStorage）
+- Explore 探索：关键词搜索（项目名 + 简介）、热门标签云、排序（最新 / 最多 Star / 最多游玩）、最近 7 天 Star 增长榜（Trending 横向卡片）
 - 上传：`.zip` 前端项目自动解压到 `uploads/<projectId>/v<n>/`；单个 `.html` 走老逻辑
 - 版本管理：每次上传带 `gameId` 就是发布新版本，仓库页可以切换任意历史版本查看代码和 README，下载也是按版本打包
 - 仓库主页 `/g/:id`：文件树 + README.md 渲染（marked）+ 版本下拉 + 在线运行 / 下载源码 / 发布新版本 / 复制链接
@@ -70,7 +71,9 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | GET | `/api/version` | 返回当前版本号（读 `package.json`） |
 | GET | `/api/auth/me` | 当前用户（需登录） |
 | POST | `/api/upload` | 上传，字段：`name`、`description`、`cover`、`tags`、`game`（.zip/.html）；带 `gameId` 则发布新版本（仅作者） |
-| GET | `/api/games` | 项目列表（含 `starCount` / `commentCount` / 已登录时的 `starred`） |
+| GET | `/api/games?keyword=&tag=&sort=` | 项目列表（含 `starCount` / `commentCount` / `starred`）；`keyword` 模糊匹配名称与简介，`tag` 精确匹配标签，`sort` 取 `latest`/`stars`/`plays` |
+| GET | `/api/trending?limit=6` | 最近 7 天 Star 增长最快的项目（附 `weekStars`），无数据时返回空数组 |
+| GET | `/api/tags?limit=16` | 热门标签云，按使用次数降序 |
 | GET | `/api/my-games` | 我的项目（需登录） |
 | GET | `/api/my-stars` | 我 Star 过的项目（需登录） |
 | POST | `/api/games/:id/star` | Star / 取消 Star 切换（需登录），返回 `starred`、`starCount` |
@@ -101,6 +104,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 上传、编辑、删除都要 JWT；编辑和删除文件额外校验项目 `userId`（只有作者能改）
 - 文件编辑路径做双重校验：`normalizeEditPath()` 先挡 `..`、绝对路径、隐藏文件，`safeJoin()` 再确认最终绝对路径没跑出 `uploads/<id>/v<n>/`
 - 在线编辑单文件上限 2MB，请求体超限返回 413 JSON（不吐 HTML 错误页）
+- 搜索的动态 SQL 只拼 WHERE 片段，所有值都是 `?` 占位符；`ORDER BY` 用白名单映射（`latest`/`stars`/`plays`），无法注入；`LIKE` 的 `%`、`_`、`\\` 会被转义并配 `ESCAPE` 子句
+- 搜索关键词与标签长度在接口层截断（60 / 24 字符），列表最多返回 200 条
 
 ## 数据结构（SQLite）
 
@@ -160,6 +165,7 @@ mini-gamehub/
 
 ## 版本历史
 
+- **v2.3.0**：Explore 探索——`/api/games` 支持 `keyword` / `tag` / `sort`（名称与简介 LIKE 匹配、标签精确匹配、按 Star 或游玩数排序，动态 SQL 全参数绑定）；新增 `/api/trending`（7 天 Star 增长榜）与 `/api/tags`（标签云）；首页加搜索框（500ms 防抖）、标签云、排序菜单与 Trending 横向卡片
 - **v2.2.0**：用户主页与关注体系——新增 `follows` 表、`/api/users/:username`（作品 / Star / 粉丝 / 关注四类计数，JOIN 查询）、`/api/users/:username/follow` 关注切换、`/api/feed` 关注动态；新增 `/u/:username` 页面，首页加「关注动态」Tab，卡片与仓库页作者名可点进主页
 - **v2.1.0**：数据层从 `data.json` / `users.json` 全量迁移到 SQLite（better-sqlite3），users / games / game_versions / stars / comments 五张表、外键级联、WAL；所有读写改用 prepared statement；新增 `migrate.js` 一键导入老数据；接口返回结构保持不变，前端零改动
 - **v2.0.0**：在线代码编辑（CodeMirror 5，保存 / 新建 / 删除文件，仅作者，防目录穿越，预览自动绕缓存）；Star 与评论；`/api/version`

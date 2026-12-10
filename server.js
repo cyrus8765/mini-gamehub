@@ -414,6 +414,87 @@ function listGamesStarredBy(userId) {
   return rowsToGames(stmtStarsByUser.all(String(userId || '')));
 }
 
+// ---------- 搜索 / 筛选 / 排序 ----------
+// 排序只允许白名单表达式，用户输入永远走参数绑定
+const SORTS = {
+  latest: 'g.createdAt DESC, g.rowid DESC',
+  stars: 'starCount DESC, g.createdAt DESC, g.rowid DESC',
+  plays: 'g.plays DESC, g.createdAt DESC, g.rowid DESC'
+};
+
+function escapeLike(text) {
+  return String(text).replace(/[\\%_]/g, (ch) => '\\' + ch);
+}
+
+// 动态拼装 WHERE / ORDER BY，值全部走占位符
+function searchGames(options) {
+  const opts = options || {};
+  const keyword = String(opts.keyword || '').trim();
+  const tag = String(opts.tag || '').trim();
+  const sortKey = SORTS[opts.sort] ? opts.sort : 'latest';
+
+  const where = [];
+  const params = [];
+
+  if (keyword) {
+    const like = '%' + escapeLike(keyword) + '%';
+    where.push(
+      "(g.name LIKE ? ESCAPE '\\' OR g.description LIKE ? ESCAPE '\\')"
+    );
+    params.push(like, like);
+  }
+  if (tag) {
+    // tags 存成逗号分隔串，用 ,x,y, 包一层做精确标签匹配
+    where.push("instr(',' || g.tags || ',', ?) > 0");
+    params.push(',' + tag + ',');
+  }
+
+  const sql =
+    'SELECT g.*, (SELECT COUNT(*) FROM stars s WHERE s.gameId = g.id) AS starCount ' +
+    'FROM games g ' +
+    (where.length ? 'WHERE ' + where.join(' AND ') + ' ' : '') +
+    'ORDER BY ' + SORTS[sortKey] +
+    ' LIMIT 200';
+
+  return rowsToGames(db.prepare(sql).all(...params));
+}
+
+// 最近 7 天 Star 增长最快
+const stmtTrending = db.prepare(`
+  SELECT g.*, (SELECT COUNT(*) FROM stars s2 WHERE s2.gameId = g.id) AS starCount,
+         COUNT(s.gameId) AS weekStars
+  FROM stars s
+  JOIN games g ON g.id = s.gameId
+  WHERE s.createdAt >= ?
+  GROUP BY g.id
+  ORDER BY weekStars DESC, g.createdAt DESC
+  LIMIT ?
+`);
+
+function listTrendingGames(days, limit) {
+  const since = new Date(Date.now() - (Number(days) || 7) * 24 * 3600 * 1000).toISOString();
+  const rows = stmtTrending.all(since, Number(limit) || 6);
+  const weekStars = new Map(rows.map((r) => [r.id, r.weekStars]));
+  return { games: rowsToGames(rows), weekStars };
+}
+
+// 标签云：一次取全部标签串，在内存里聚合（不按项目循环查库）
+function topTags(limit) {
+  const rows = db.prepare("SELECT tags FROM games WHERE tags <> ''").all();
+  const counter = new Map();
+  for (const row of rows) {
+    for (const t of String(row.tags).split(',')) {
+      const key = t.trim();
+      if (!key) continue;
+      counter.set(key, (counter.get(key) || 0) + 1);
+    }
+  }
+  return Array.from(counter.entries())
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, Number(limit) || 16);
+}
+
 // 关注时间线：只取我关注的作者发的项目
 function listFeedGames(userId, limit) {
   return rowsToGames(stmtFeedGames.all(String(userId || ''), Number(limit) || 50));
@@ -1184,7 +1265,37 @@ app.post('/api/upload', requireAuth, (req, res) => {
 // ==================== 列表 / 详情 ====================
 app.get('/api/games', optionalAuth, (req, res) => {
   const uid = req.user ? req.user.id : '';
-  res.json({ ok: true, games: viewsWithSocial(listGames(), uid) });
+  const keyword = String(req.query.keyword || '').slice(0, 60);
+  const tag = String(req.query.tag || '').slice(0, 24);
+  const sort = ['latest', 'stars', 'plays'].includes(String(req.query.sort))
+    ? String(req.query.sort)
+    : 'latest';
+
+  const games = searchGames({ keyword, tag, sort });
+  res.json({
+    ok: true,
+    query: { keyword, tag, sort },
+    total: games.length,
+    games: viewsWithSocial(games, uid)
+  });
+});
+
+// 探索：最近 7 天 Star 增长最快的项目
+app.get('/api/trending', optionalAuth, (req, res) => {
+  const uid = req.user ? req.user.id : '';
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 6, 1), 12);
+  const { games, weekStars } = listTrendingGames(7, limit);
+  const views = viewsWithSocial(games, uid);
+  views.forEach((g) => {
+    g.weekStars = weekStars.get(g.id) || 0;
+  });
+  res.json({ ok: true, window: '7d', games: views });
+});
+
+// 标签云
+app.get('/api/tags', (req, res) => {
+  const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 16, 1), 40);
+  res.json({ ok: true, tags: topTags(limit) });
 });
 
 app.get('/api/my-games', requireAuth, (req, res) => {
