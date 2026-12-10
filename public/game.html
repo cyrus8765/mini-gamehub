@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>作品详情 · Mini GameHub</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 64px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: #f5f6f8;
+      color: #1f2329;
+      line-height: 1.65;
+    }
+    .wrap { max-width: 860px; margin: 0 auto; }
+    .back { font-size: 13px; color: #7a828c; text-decoration: none; }
+    .back:hover { color: #3370ff; }
+    .card {
+      background: #fff;
+      border: 1px solid #e5e6eb;
+      border-radius: 12px;
+      overflow: hidden;
+      margin-top: 12px;
+    }
+    .cover {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 7;
+      background: linear-gradient(135deg, #dbe4ff, #eef1f7);
+      overflow: hidden;
+    }
+    .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cover .letter {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 52px;
+      font-weight: 700;
+      color: #6b7ba8;
+    }
+    .body { padding: 22px; }
+    h1 { font-size: 22px; margin: 0 0 6px; word-break: break-all; }
+    .meta { font-size: 13px; color: #7a828c; display: flex; flex-wrap: wrap; gap: 14px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 4px; }
+    .tag {
+      font-size: 12px;
+      color: #3370ff;
+      background: #f0f4ff;
+      border: 1px solid #dbe4ff;
+      padding: 2px 10px;
+      border-radius: 999px;
+    }
+    .desc {
+      margin: 14px 0 0;
+      font-size: 14px;
+      color: #4e5969;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .desc.empty-desc { color: #9aa1ab; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 22px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 20px;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+      text-decoration: none;
+      border: 1px solid transparent;
+      font-family: inherit;
+    }
+    .btn-primary { background: #3370ff; color: #fff; }
+    .btn-primary:hover { background: #2860e1; }
+    .btn-ghost { background: #fff; color: #4e5969; border-color: #d9dce1; }
+    .btn-ghost:hover { border-color: #3370ff; color: #3370ff; }
+    .embed { margin-top: 24px; }
+    .embed h2 { font-size: 14px; margin: 0 0 8px; }
+    .embed textarea {
+      width: 100%;
+      min-height: 96px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      color: #4e5969;
+      background: #f7f8fa;
+      border: 1px solid #e5e6eb;
+      border-radius: 8px;
+      resize: vertical;
+      outline: none;
+    }
+    .hint { font-size: 12px; color: #9aa1ab; margin-top: 6px; }
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 32px;
+      transform: translateX(-50%) translateY(12px);
+      background: #1f2329;
+      color: #fff;
+      font-size: 13px;
+      padding: 9px 18px;
+      border-radius: 8px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity .2s, transform .2s;
+    }
+    .toast.show { opacity: .94; transform: translateX(-50%) translateY(0); }
+    .state { font-size: 14px; color: #7a828c; padding: 40px 0; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <a class="back" href="/">← 返回作品列表</a>
+
+    <div id="loading" class="state">加载中…</div>
+
+    <div class="card" id="card" style="display:none">
+      <div class="cover" id="cover">
+        <span class="letter" id="coverLetter">?</span>
+      </div>
+      <div class="body">
+        <h1 id="title">—</h1>
+        <div class="meta">
+          <span id="author">作者：匿名</span>
+          <span id="plays">▶ 0 次游玩</span>
+        </div>
+        <div class="tags" id="tags"></div>
+        <p class="desc" id="desc"></p>
+
+        <div class="actions">
+          <a class="btn btn-primary" id="playBtn" href="#" target="_blank" rel="noopener">开始游戏</a>
+          <button class="btn btn-ghost" type="button" id="copyLinkBtn">复制链接</button>
+        </div>
+
+        <div class="embed">
+          <h2>iframe 嵌入代码</h2>
+          <textarea id="embedCode" readonly rows="4"></textarea>
+          <div class="hint">把这段代码贴到任何支持 HTML 的页面里，就能内嵌运行这个游戏。</div>
+          <div class="actions" style="margin-top:10px">
+            <button class="btn btn-ghost" type="button" id="copyEmbedBtn">复制嵌入代码</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // 从 /g/<id> 里取 id
+    const gameId = decodeURIComponent(location.pathname.replace(/^\/g\//, '').replace(/\/$/, ''));
+
+    const cardEl = document.getElementById('card');
+    const loadingEl = document.getElementById('loading');
+    const toastEl = document.getElementById('toast');
+
+    let toastTimer = null;
+    function toast(text) {
+      toastEl.textContent = text;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 1600);
+    }
+
+    async function copyText(text, okText) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        toast(okText || '已复制');
+      } catch (e) {
+        toast('复制失败，请手动选择文本复制');
+      }
+    }
+
+    function render(game) {
+      document.title = game.name + ' · Mini GameHub';
+
+      document.getElementById('title').textContent = game.name;
+      document.getElementById('author').textContent = '作者：' + game.author;
+      document.getElementById('plays').textContent = '▶ ' + game.plays + ' 次游玩';
+
+      // 封面
+      const coverEl = document.getElementById('cover');
+      const letterEl = document.getElementById('coverLetter');
+      letterEl.textContent = (game.name || '?').trim().charAt(0) || '?';
+      if (game.cover) {
+        const img = document.createElement('img');
+        img.alt = game.name;
+        img.src = game.cover;
+        img.onload = function () { letterEl.style.display = 'none'; };
+        img.onerror = function () { img.remove(); };
+        coverEl.appendChild(img);
+      }
+
+      // 标签
+      const tagsEl = document.getElementById('tags');
+      tagsEl.innerHTML = '';
+      (game.tags || []).forEach(function (tag) {
+        const span = document.createElement('span');
+        span.className = 'tag';
+        span.textContent = tag;
+        tagsEl.appendChild(span);
+      });
+
+      // 简介
+      const descEl = document.getElementById('desc');
+      if (game.description) {
+        descEl.textContent = game.description;
+      } else {
+        descEl.textContent = '作者还没有填写简介。';
+        descEl.classList.add('empty-desc');
+      }
+
+      // 开始游戏
+      const playUrl = location.origin + '/play/' + encodeURIComponent(game.id);
+      document.getElementById('playBtn').href = playUrl;
+
+      // 嵌入代码
+      const embed =
+        '<iframe src="' + playUrl + '" width="800" height="600" ' +
+        'style="border:1px solid #e5e6eb;border-radius:8px;max-width:100%" ' +
+        'allowfullscreen></iframe>';
+      document.getElementById('embedCode').value = embed;
+
+      // 复制链接：作品页地址
+      document.getElementById('copyLinkBtn').addEventListener('click', function () {
+        copyText(location.href, '作品链接已复制');
+      });
+      document.getElementById('copyEmbedBtn').addEventListener('click', function () {
+        copyText(embed, '嵌入代码已复制');
+      });
+
+      loadingEl.style.display = 'none';
+      cardEl.style.display = 'block';
+    }
+
+    async function load() {
+      try {
+        const res = await fetch('/api/games/' + encodeURIComponent(gameId));
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '游戏不存在');
+        render(data.game);
+      } catch (e) {
+        loadingEl.textContent = '加载失败：' + e.message;
+      }
+    }
+
+    load();
+  </script>
+</body>
+</html>

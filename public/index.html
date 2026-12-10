@@ -14,9 +14,10 @@
       color: #1f2329;
       line-height: 1.6;
     }
-    .wrap { max-width: 780px; margin: 0 auto; }
+    .wrap { max-width: 940px; margin: 0 auto; }
+    header { margin-bottom: 20px; }
     h1 { font-size: 24px; margin: 0 0 4px; }
-    .sub { color: #7a828c; font-size: 13px; margin-bottom: 24px; }
+    .sub { color: #7a828c; font-size: 13px; }
     .card {
       background: #fff;
       border: 1px solid #e5e6eb;
@@ -25,18 +26,27 @@
       margin-bottom: 20px;
     }
     .card h2 { font-size: 16px; margin: 0 0 16px; }
-    .field { margin-bottom: 14px; }
-    .field label { display: block; font-size: 13px; color: #4e5969; margin-bottom: 6px; }
-    .field input[type="text"] {
+    .grid-form {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+    }
+    .field { display: flex; flex-direction: column; }
+    .field.full { grid-column: 1 / -1; }
+    .field label { font-size: 13px; color: #4e5969; margin-bottom: 6px; }
+    .field input[type="text"], .field textarea {
       width: 100%;
       padding: 9px 12px;
       border: 1px solid #d9dce1;
       border-radius: 6px;
       font-size: 14px;
+      font-family: inherit;
       outline: none;
     }
-    .field input[type="text"]:focus { border-color: #3370ff; }
+    .field textarea { resize: vertical; min-height: 64px; }
+    .field input[type="text"]:focus, .field textarea:focus { border-color: #3370ff; }
     .field input[type="file"] { font-size: 13px; }
+    .actions { margin-top: 16px; display: flex; align-items: center; gap: 12px; }
     button {
       padding: 9px 18px;
       border: none;
@@ -47,21 +57,67 @@
       color: #fff;
     }
     button:disabled { opacity: .6; cursor: not-allowed; }
-    .msg { font-size: 13px; margin-top: 12px; min-height: 20px; }
+    .msg { font-size: 13px; min-height: 20px; }
     .msg.ok { color: #14a44d; }
     .msg.err { color: #d93026; }
-    .game-list { list-style: none; margin: 0; padding: 0; }
-    .game-list li {
+
+    /* 游戏卡片 */
+    .section-head {
+      display: flex;
+      align-items: baseline;
+      gap: 8px;
+      margin: 0 0 14px;
+    }
+    .section-head h2 { margin: 0; font-size: 16px; }
+    .section-head .count { font-size: 13px; color: #9aa1ab; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+      gap: 16px;
+    }
+    .game-card {
+      display: flex;
+      flex-direction: column;
+      border: 1px solid #e5e6eb;
+      border-radius: 10px;
+      overflow: hidden;
+      background: #fff;
+      transition: box-shadow .15s, transform .15s;
+    }
+    .game-card:hover {
+      box-shadow: 0 6px 18px rgba(31, 35, 41, .08);
+      transform: translateY(-2px);
+    }
+    .cover {
+      position: relative;
+      aspect-ratio: 16 / 9;
+      background: linear-gradient(135deg, #dbe4ff, #eef1f7);
+      overflow: hidden;
+    }
+    .cover img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .cover .letter {
+      position: absolute;
+      inset: 0;
       display: flex;
       align-items: center;
-      gap: 12px;
-      padding: 12px 0;
-      border-bottom: 1px solid #eff0f2;
+      justify-content: center;
+      font-size: 34px;
+      font-weight: 700;
+      color: #6b7ba8;
     }
-    .game-list li:last-child { border-bottom: none; }
-    .game-name { flex: 1; font-size: 14px; font-weight: 500; word-break: break-all; }
-    .game-meta { font-size: 12px; color: #9aa1ab; margin-left: 8px; font-weight: 400; }
-    .play {
+    .game-body { padding: 12px 14px 14px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+    .game-title { font-size: 15px; font-weight: 600; margin: 0; word-break: break-all; }
+    .game-author { font-size: 12px; color: #7a828c; }
+    .game-foot {
+      margin-top: auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 6px;
+    }
+    .plays { font-size: 12px; color: #9aa1ab; }
+    .view {
       font-size: 13px;
       color: #3370ff;
       text-decoration: none;
@@ -70,45 +126,72 @@
       border-radius: 6px;
       white-space: nowrap;
     }
-    .play:hover { background: #f0f4ff; }
+    .view:hover { background: #f0f4ff; }
     .del {
-      font-size: 13px;
+      font-size: 12px;
       background: #fff;
       color: #d93026;
       border: 1px solid #ffd2ce;
-      padding: 5px 12px;
+      padding: 4px 10px;
+      border-radius: 6px;
+      align-self: flex-start;
     }
     .del:hover { background: #fff5f4; }
-    .empty { color: #9aa1ab; font-size: 13px; padding: 8px 0; }
+    .empty { color: #9aa1ab; font-size: 13px; padding: 6px 0 2px; }
   </style>
 </head>
 <body>
   <div class="wrap">
-    <h1>Mini GameHub</h1>
-    <div class="sub">上传 HTML5 小游戏，在线试玩，一键删除</div>
+    <header>
+      <h1>Mini GameHub</h1>
+      <div class="sub">上传 HTML5 小游戏，生成作品页，随处嵌入</div>
+    </header>
 
     <!-- 上传表单 -->
     <div class="card">
       <h2>上传游戏</h2>
       <form id="uploadForm">
-        <div class="field">
-          <label for="gameName">游戏名</label>
-          <input type="text" id="gameName" name="name" placeholder="例如：贪吃蛇" maxlength="40" />
+        <div class="grid-form">
+          <div class="field">
+            <label for="gameName">游戏名 *</label>
+            <input type="text" id="gameName" name="name" placeholder="例如：红石电梯试验场" maxlength="60" />
+          </div>
+          <div class="field">
+            <label for="gameAuthor">作者</label>
+            <input type="text" id="gameAuthor" name="author" placeholder="留空则显示“匿名”" maxlength="30" />
+          </div>
+          <div class="field full">
+            <label for="gameDesc">简介</label>
+            <textarea id="gameDesc" name="description" placeholder="一两句话介绍玩法和操作" maxlength="300"></textarea>
+          </div>
+          <div class="field">
+            <label for="gameCover">封面图 URL</label>
+            <input type="text" id="gameCover" name="cover" placeholder="https://…（可空，空则用默认封面）" />
+          </div>
+          <div class="field">
+            <label for="gameTags">标签</label>
+            <input type="text" id="gameTags" name="tags" placeholder="逗号分隔，如：红石, 建筑, 休闲" />
+          </div>
+          <div class="field full">
+            <label for="gameFile">游戏文件（.html）*</label>
+            <input type="file" id="gameFile" name="game" accept=".html,text/html" required />
+          </div>
         </div>
-        <div class="field">
-          <label for="gameFile">游戏文件（.html）</label>
-          <input type="file" id="gameFile" name="game" accept=".html,text/html" required />
+        <div class="actions">
+          <button type="submit" id="submitBtn">上传</button>
+          <div class="msg" id="uploadMsg"></div>
         </div>
-        <button type="submit" id="submitBtn">上传</button>
-        <div class="msg" id="uploadMsg"></div>
       </form>
     </div>
 
     <!-- 游戏列表 -->
     <div class="card">
-      <h2>游戏列表（<span id="count">0</span>）</h2>
-      <ul class="game-list" id="gameList"></ul>
-      <div class="empty" id="emptyTip" style="display:none">还没有游戏，先上传一个吧</div>
+      <div class="section-head">
+        <h2>全部作品</h2>
+        <span class="count" id="count">0 个</span>
+      </div>
+      <div class="grid" id="gameList"></div>
+      <div class="empty" id="emptyTip">还没有游戏，先上传一个吧</div>
     </div>
   </div>
 
@@ -125,54 +208,80 @@
       msgEl.className = 'msg' + (type ? ' ' + type : '');
     }
 
-    function formatSize(bytes) {
-      if (!bytes && bytes !== 0) return '';
-      if (bytes < 1024) return bytes + ' B';
-      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-      return (bytes / 1024 / 1024).toFixed(1) + ' MB';
+    // 生成一张卡片
+    function buildCard(game) {
+      const card = document.createElement('div');
+      card.className = 'game-card';
+
+      // 封面
+      const cover = document.createElement('div');
+      cover.className = 'cover';
+      const letter = document.createElement('span');
+      letter.className = 'letter';
+      letter.textContent = (game.name || '?').trim().charAt(0) || '?';
+      cover.appendChild(letter);
+      if (game.cover) {
+        const img = document.createElement('img');
+        img.alt = game.name;
+        img.loading = 'lazy';
+        img.src = game.cover;
+        img.onload = function () { letter.style.display = 'none'; };
+        img.onerror = function () { img.remove(); };
+        cover.appendChild(img);
+      }
+
+      // 文字区
+      const body = document.createElement('div');
+      body.className = 'game-body';
+
+      const title = document.createElement('h3');
+      title.className = 'game-title';
+      title.textContent = game.name;
+
+      const author = document.createElement('div');
+      author.className = 'game-author';
+      author.textContent = '作者：' + game.author;
+
+      const foot = document.createElement('div');
+      foot.className = 'game-foot';
+
+      const plays = document.createElement('span');
+      plays.className = 'plays';
+      plays.textContent = '▶ ' + game.plays + ' 次';
+
+      const view = document.createElement('a');
+      view.className = 'view';
+      view.href = '/g/' + encodeURIComponent(game.id);
+      view.textContent = '查看';
+
+      foot.appendChild(plays);
+      foot.appendChild(view);
+
+      const delBtn = document.createElement('button');
+      delBtn.className = 'del';
+      delBtn.type = 'button';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', function () { deleteGame(game); });
+
+      body.appendChild(title);
+      body.appendChild(author);
+      body.appendChild(foot);
+      body.appendChild(delBtn);
+
+      card.appendChild(cover);
+      card.appendChild(body);
+      return card;
     }
 
-    // 渲染列表
     function render(games) {
       listEl.innerHTML = '';
-      countEl.textContent = games.length;
+      countEl.textContent = games.length + ' 个';
       emptyEl.style.display = games.length ? 'none' : 'block';
-
       games.forEach(function (game) {
-        const li = document.createElement('li');
-
-        const nameSpan = document.createElement('span');
-        nameSpan.className = 'game-name';
-        nameSpan.textContent = game.name;
-
-        const metaSpan = document.createElement('span');
-        metaSpan.className = 'game-meta';
-        metaSpan.textContent = formatSize(game.size);
-        nameSpan.appendChild(metaSpan);
-
-        const playLink = document.createElement('a');
-        playLink.className = 'play';
-        playLink.href = '/play/' + encodeURIComponent(game.id);
-        playLink.target = '_blank';
-        playLink.rel = 'noopener';
-        playLink.textContent = '在线玩';
-
-        const delBtn = document.createElement('button');
-        delBtn.className = 'del';
-        delBtn.type = 'button';
-        delBtn.textContent = '删除';
-        delBtn.addEventListener('click', function () {
-          deleteGame(game);
-        });
-
-        li.appendChild(nameSpan);
-        li.appendChild(playLink);
-        li.appendChild(delBtn);
-        listEl.appendChild(li);
+        listEl.appendChild(buildCard(game));
       });
     }
 
-    // 拉取列表
     async function loadGames() {
       try {
         const res = await fetch('/api/games');
@@ -183,7 +292,6 @@
       }
     }
 
-    // 删除游戏
     async function deleteGame(game) {
       if (!confirm('确定删除《' + game.name + '》吗？文件会一起删掉。')) return;
       try {
@@ -197,20 +305,21 @@
       }
     }
 
-    // 上传
     formEl.addEventListener('submit', async function (event) {
       event.preventDefault();
-      const name = document.getElementById('gameName').value.trim();
       const fileInput = document.getElementById('gameFile');
       const file = fileInput.files[0];
-
       if (!file) {
         setMsg('请选择一个 .html 游戏文件', 'err');
         return;
       }
 
       const formData = new FormData();
-      formData.append('name', name);
+      formData.append('name', document.getElementById('gameName').value.trim());
+      formData.append('author', document.getElementById('gameAuthor').value.trim());
+      formData.append('description', document.getElementById('gameDesc').value.trim());
+      formData.append('cover', document.getElementById('gameCover').value.trim());
+      formData.append('tags', document.getElementById('gameTags').value.trim());
       formData.append('game', file);
 
       submitBtn.disabled = true;
