@@ -252,6 +252,35 @@ CREATE TABLE IF NOT EXISTS follows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_follows_following ON follows(followingId);
+
+-- 个人访问令牌（只存 SHA-256 哈希，明文只在创建时返回一次）
+CREATE TABLE IF NOT EXISTS user_tokens (
+  id         TEXT PRIMARY KEY,
+  userId     TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name       TEXT NOT NULL,
+  tokenHash  TEXT NOT NULL UNIQUE,
+  prefix     TEXT NOT NULL DEFAULT '',
+  createdAt  TEXT NOT NULL,
+  lastUsedAt TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_tokens_user ON user_tokens(userId);
+
+-- 仓库级 Webhook
+CREATE TABLE IF NOT EXISTS webhooks (
+  id        TEXT PRIMARY KEY,
+  userId    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  gameId    TEXT NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+  url       TEXT NOT NULL,
+  secret    TEXT NOT NULL DEFAULT '',
+  events    TEXT NOT NULL DEFAULT 'star,comment,version',
+  active    INTEGER NOT NULL DEFAULT 1,
+  lastStatus TEXT NOT NULL DEFAULT '',
+  lastAt    TEXT NOT NULL DEFAULT '',
+  createdAt TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhooks_game ON webhooks(gameId);
 `);
 
 // ---------- 行 → 对象 ----------
@@ -651,6 +680,278 @@ function publicUser(u) {
   return { id: u.id, username: u.username, createdAt: u.createdAt };
 }
 
+// ==================== 个人访问令牌（PAT） ====================
+// 令牌只以 SHA-256 哈希入库，明文仅在创建响应里出现一次
+const TOKEN_PREFIX = 'ghub_pat_';
+const MAX_TOKENS_PER_USER = 20;
+
+const stmtTokenInsert = db.prepare(`
+  INSERT INTO user_tokens (id, userId, name, tokenHash, prefix, createdAt, lastUsedAt)
+  VALUES (@id, @userId, @name, @tokenHash, @prefix, @createdAt, '')
+`);
+const stmtTokenByHash = db.prepare('SELECT * FROM user_tokens WHERE tokenHash = ?');
+const stmtTokensByUser = db.prepare(
+  'SELECT * FROM user_tokens WHERE userId = ? ORDER BY createdAt DESC'
+);
+const stmtTokenById = db.prepare('SELECT * FROM user_tokens WHERE id = ?');
+const stmtTokenDelete = db.prepare('DELETE FROM user_tokens WHERE id = ? AND userId = ?');
+const stmtTokenTouch = db.prepare('UPDATE user_tokens SET lastUsedAt = ? WHERE id = ?');
+const stmtTokenCount = db.prepare('SELECT COUNT(*) AS c FROM user_tokens WHERE userId = ?');
+
+function hashToken(raw) {
+  return crypto.createHash('sha256').update(String(raw)).digest('hex');
+}
+
+function createToken(userId, name) {
+  if (stmtTokenCount.get(String(userId)).c >= MAX_TOKENS_PER_USER) {
+    const err = new Error(`最多只能创建 ${MAX_TOKENS_PER_USER} 个 Token，请先吊销旧的`);
+    err.status = 400;
+    throw err;
+  }
+  const raw = TOKEN_PREFIX + crypto.randomBytes(24).toString('base64url');
+  const row = {
+    id: 'tk_' + crypto.randomBytes(8).toString('hex'),
+    userId: String(userId),
+    name: String(name || '未命名 Token').slice(0, 40),
+    tokenHash: hashToken(raw),
+    prefix: raw.slice(0, TOKEN_PREFIX.length + 6),
+    createdAt: new Date().toISOString()
+  };
+  stmtTokenInsert.run(row);
+  return { raw, row: tokenView(row) };
+}
+
+function tokenView(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    prefix: row.prefix,
+    createdAt: row.createdAt,
+    lastUsedAt: row.lastUsedAt || ''
+  };
+}
+
+function listTokens(userId) {
+  return stmtTokensByUser.all(String(userId)).map(tokenView);
+}
+
+function revokeToken(userId, id) {
+  return stmtTokenDelete.run(String(id || ''), String(userId)).changes > 0;
+}
+
+function findTokenByRaw(raw) {
+  if (!String(raw).startsWith(TOKEN_PREFIX)) return null;
+  return stmtTokenByHash.get(hashToken(raw)) || null;
+}
+
+function touchToken(id) {
+  stmtTokenTouch.run(new Date().toISOString(), id);
+}
+
+// ==================== Webhook ====================
+const axios = require('axios');
+const WEBHOOK_TIMEOUT = 5000;
+const WEBHOOK_MAX_PER_GAME = 5;
+// 出于 SSRF 考虑默认禁止内网地址；本地联调可设 WEBHOOK_ALLOW_PRIVATE=1
+const WEBHOOK_ALLOW_PRIVATE = process.env.WEBHOOK_ALLOW_PRIVATE === '1';
+const WEBHOOK_EVENTS = new Set(['star', 'comment', 'version']);
+
+const stmtWebhookInsert = db.prepare(`
+  INSERT INTO webhooks (id, userId, gameId, url, secret, events, active, lastStatus, lastAt, createdAt)
+  VALUES (@id, @userId, @gameId, @url, @secret, @events, 1, '', '', @createdAt)
+`);
+const stmtWebhooksByGame = db.prepare(
+  'SELECT * FROM webhooks WHERE gameId = ? ORDER BY createdAt DESC'
+);
+const stmtWebhookById = db.prepare('SELECT * FROM webhooks WHERE id = ?');
+const stmtWebhookDelete = db.prepare('DELETE FROM webhooks WHERE id = ? AND userId = ?');
+const stmtWebhookCount = db.prepare(
+  'SELECT COUNT(*) AS c FROM webhooks WHERE gameId = ?'
+);
+const stmtWebhookStatus = db.prepare(
+  'UPDATE webhooks SET lastStatus = ?, lastAt = ? WHERE id = ?'
+);
+const stmtWebhooksForEvent = db.prepare(
+  'SELECT * FROM webhooks WHERE gameId = ? AND active = 1'
+);
+
+function webhookView(row, withSecret) {
+  const view = {
+    id: row.id,
+    gameId: row.gameId,
+    url: row.url,
+    events: String(row.events || '').split(',').filter(Boolean),
+    active: !!row.active,
+    lastStatus: row.lastStatus || '',
+    lastAt: row.lastAt || '',
+    createdAt: row.createdAt
+  };
+  if (withSecret) view.secret = row.secret ? '已设置' : '';
+  return view;
+}
+
+function listWebhooks(gameId) {
+  return stmtWebhooksByGame.all(String(gameId)).map((r) => webhookView(r, true));
+}
+
+function createWebhook(userId, gameId, url, events, secret) {
+  if (stmtWebhookCount.get(String(gameId)).c >= WEBHOOK_MAX_PER_GAME) {
+    const err = new Error(`每个项目最多 ${WEBHOOK_MAX_PER_GAME} 个 Webhook`);
+    err.status = 400;
+    throw err;
+  }
+  const row = {
+    id: 'wh_' + crypto.randomBytes(8).toString('hex'),
+    userId: String(userId),
+    gameId: String(gameId),
+    url,
+    secret: String(secret || '').slice(0, 128),
+    events: events.join(','),
+    createdAt: new Date().toISOString()
+  };
+  stmtWebhookInsert.run(row);
+  return webhookView(stmtWebhookById.get(row.id), true);
+}
+
+function deleteWebhook(userId, id) {
+  return stmtWebhookDelete.run(String(id || ''), String(userId)).changes > 0;
+}
+
+// 内网 / 保留地址判定（简化版，够挡住常见 SSRF 目标）
+function isBlockedHost(hostname) {
+  const host = String(hostname || '').toLowerCase();
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) return true;
+  if (host === '::1' || host === '[::1]' || host === '0.0.0.0') return true;
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    return false;
+  }
+  // 其他形式（IPv6 / 域名）放行，生产环境建议再叠一层 DNS 解析校验
+  return false;
+}
+
+function validateWebhookUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(String(raw || '').trim());
+  } catch (e) {
+    return { error: 'URL 格式不正确' };
+  }
+  if (!/^https?:$/.test(parsed.protocol)) return { error: '只支持 http / https 地址' };
+  if (parsed.hostname.includes(' ')) return { error: 'URL 不合法' };
+  if (!WEBHOOK_ALLOW_PRIVATE && isBlockedHost(parsed.hostname)) {
+    return { error: '不允许指向内网 / 本机地址（联调可设 WEBHOOK_ALLOW_PRIVATE=1）' };
+  }
+  if (String(raw).length > 500) return { error: 'URL 过长' };
+  return { url: parsed.toString() };
+}
+
+// 简单队列：最多 3 个并发，失败只记状态，绝不影响主请求
+const webhookQueue = [];
+let webhookRunning = 0;
+const WEBHOOK_CONCURRENCY = 3;
+
+function signPayload(secret, body) {
+  if (!secret) return '';
+  return 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
+}
+
+async function deliverWebhook(hook, event, payload) {
+  const body = JSON.stringify(payload);
+  const headers = {
+    'Content-Type': 'application/json',
+    'User-Agent': 'MiniGameHub-Webhook/1.0',
+    'X-GameHub-Event': event,
+    'X-GameHub-Delivery': payload.deliveryId
+  };
+  const sig = signPayload(hook.secret, body);
+  if (sig) headers['X-GameHub-Signature-256'] = sig;
+
+  try {
+    const res = await axios.post(hook.url, body, {
+      headers,
+      timeout: WEBHOOK_TIMEOUT,
+      maxRedirects: 0,
+      validateStatus: () => true,
+      responseType: 'text',
+      transformRequest: [(d) => d] // 原样发送 JSON 字符串，保证签名一致
+    });
+    stmtWebhookStatus.run('HTTP ' + res.status, new Date().toISOString(), hook.id);
+  } catch (e) {
+    const msg = e.code ? 'ERR ' + e.code : 'ERR ' + String(e.message || '').slice(0, 60);
+    stmtWebhookStatus.run(msg, new Date().toISOString(), hook.id);
+  }
+}
+
+function drainWebhookQueue() {
+  while (webhookRunning < WEBHOOK_CONCURRENCY && webhookQueue.length) {
+    const job = webhookQueue.shift();
+    webhookRunning += 1;
+    deliverWebhook(job.hook, job.event, job.payload).finally(() => {
+      webhookRunning -= 1;
+      if (webhookQueue.length) setImmediate(drainWebhookQueue);
+    });
+  }
+}
+
+// 对外只暴露这一个入口：同步返回，投递完全异步
+function emitGameEvent(event, project, data, actor) {
+  if (!project || !WEBHOOK_EVENTS.has(event)) return 0;
+  let hooks;
+  try {
+    hooks = stmtWebhooksForEvent
+      .all(String(project.id))
+      .filter((h) => String(h.events || '').split(',').includes(event));
+  } catch (e) {
+    console.error('[webhook] 读取配置失败:', e.message);
+    return 0;
+  }
+  if (!hooks.length) return 0;
+
+  const base = process.env.PUBLIC_BASE_URL || '';
+  for (const hook of hooks) {
+    const payload = {
+      event,
+      deliveryId: 'dlv_' + crypto.randomBytes(8).toString('hex'),
+      sentAt: new Date().toISOString(),
+      repo: {
+        id: project.id,
+        name: project.name,
+        url: base ? `${base}/g/${project.id}` : `/g/${project.id}`,
+        currentVersion: project.currentVersion
+      },
+      actor: actor ? { id: actor.id, username: actor.username } : null,
+      data: data || {}
+    };
+    webhookQueue.push({ hook, event, payload });
+  }
+  setImmediate(drainWebhookQueue);
+  return hooks.length;
+}
+
+function sendTestWebhook(hook) {
+  webhookQueue.push({
+    hook,
+    event: 'ping',
+    payload: {
+      event: 'ping',
+      deliveryId: 'dlv_' + crypto.randomBytes(8).toString('hex'),
+      sentAt: new Date().toISOString(),
+      repo: { id: hook.gameId },
+      actor: null,
+      data: { message: '这是一条来自 Mini GameHub 的测试推送' }
+    }
+  });
+  setImmediate(drainWebhookQueue);
+}
+
 // ---------- 关注 ----------
 function gameCountByUser(userId) {
   return stmtGameCountByUser.get(String(userId || '')).c;
@@ -777,14 +1078,10 @@ function viewsWithSocial(list, userId) {
 
 // 可选登录：带了有效 token 就挂 req.user，没带也不拦
 function optionalAuth(req, res, next) {
-  const token = readToken(req);
-  if (!token) return next();
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = findUserById(payload.sub);
-    if (user) req.user = publicUser(user);
-  } catch (e) {
-    /* token 无效就当游客 */
+  const auth = authenticate(req);
+  if (auth) {
+    req.user = auth.user;
+    req.authVia = auth.via; // 'jwt' | 'pat'
   }
   next();
 }
@@ -951,27 +1248,66 @@ function signToken(user) {
     expiresIn: TOKEN_TTL
   });
 }
-function readToken(req) {
-  const header = req.headers.authorization || '';
-  const match = header.match(/^Bearer\s+(.+)$/i);
-  return match ? match[1].trim() : '';
+// 支持两种鉴权头：
+//   Authorization: Bearer <JWT>      浏览器登录态
+//   Authorization: token  <PAT>      开放平台 / CI / git push 用
+function parseAuthHeader(req) {
+  const header = String(req.headers.authorization || '');
+  const match = header.match(/^(Bearer|token)\s+(.+)$/i);
+  if (!match) return null;
+  return { scheme: match[1].toLowerCase(), value: match[2].trim() };
 }
-function requireAuth(req, res, next) {
-  const token = readToken(req);
-  if (!token) return res.status(401).json({ ok: false, error: '请先登录' });
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = findUserById(payload.sub);
-    if (!user) {
-      return res
-        .status(401)
-        .json({ ok: false, error: '账号不存在或已失效，请重新登录' });
+
+// 返回 { user, via, tokenId? }，无有效凭证返回 null
+function authenticate(req) {
+  const auth = parseAuthHeader(req);
+  if (!auth || !auth.value) return null;
+
+  if (auth.scheme === 'bearer') {
+    try {
+      const payload = jwt.verify(auth.value, JWT_SECRET);
+      const user = findUserById(payload.sub);
+      return user ? { user: publicUser(user), via: 'jwt' } : null;
+    } catch (e) {
+      return null;
     }
-    req.user = publicUser(user);
-    next();
-  } catch (e) {
-    return res.status(401).json({ ok: false, error: '登录已过期，请重新登录' });
   }
+
+  // PAT：先按前缀过滤，再比对哈希
+  const row = findTokenByRaw(auth.value);
+  if (!row) return null;
+  const user = findUserById(row.userId);
+  if (!user) return null;
+
+  // lastUsedAt 最多每 60 秒写一次，避免每个请求都产生写操作
+  const last = row.lastUsedAt ? Date.parse(row.lastUsedAt) : 0;
+  if (!last || Date.now() - last > 60 * 1000) {
+    try {
+      touchToken(row.id);
+    } catch (e) {
+      /* 统计用途，失败不影响鉴权 */
+    }
+  }
+  return { user: publicUser(user), via: 'pat', tokenId: row.id };
+}
+
+function requireAuth(req, res, next) {
+  const auth = parseAuthHeader(req);
+  if (!auth) return res.status(401).json({ ok: false, error: '请先登录' });
+
+  const result = authenticate(req);
+  if (!result) {
+    return res.status(401).json({
+      ok: false,
+      error:
+        auth.scheme === 'token'
+          ? 'Token 无效或已被吊销'
+          : '登录已过期，请重新登录'
+    });
+  }
+  req.user = result.user;
+  req.authVia = result.via;
+  next();
 }
 
 // ---------- 上传 ----------
@@ -1041,7 +1377,13 @@ app.get('/api/version', (req, res) => {
     ok: true,
     name: 'Mini GameHub',
     version: APP_VERSION,
-    playOrigin: PLAY_ORIGIN || '' // 空字符串表示与主站同源
+    playOrigin: PLAY_ORIGIN || '', // 空字符串表示与主站同源
+    openApi: {
+      tokenPrefix: TOKEN_PREFIX,
+      authHeader: 'Authorization: token <PAT>',
+      webhookEvents: Array.from(WEBHOOK_EVENTS),
+      webhookAllowPrivate: WEBHOOK_ALLOW_PRIVATE
+    }
   });
 });
 
@@ -1105,6 +1447,43 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ ok: true, user: req.user });
+});
+
+// ==================== 开放平台：个人访问令牌 ====================
+// 生成新 Token（明文只在这一次响应里出现）
+app.post('/api/tokens', requireAuth, (req, res) => {
+  const name = String(req.body.name || '').trim();
+  if (name.length > 40) {
+    return res.status(400).json({ ok: false, error: '名称最多 40 字' });
+  }
+  if (req.authVia === 'pat') {
+    return res
+      .status(403)
+      .json({ ok: false, error: '为安全起见，请用网页登录态管理 Token（PAT 不能签发 PAT）' });
+  }
+  try {
+    const created = createToken(req.user.id, name || '我的 Token');
+    res.json({
+      ok: true,
+      token: created.raw, // 仅此一次
+      tokenInfo: created.row,
+      notice: '请立即复制保存，服务端只保存了它的 SHA-256 哈希，之后无法再次查看'
+    });
+  } catch (e) {
+    res.status(e.status || 500).json({ ok: false, error: e.message });
+  }
+});
+
+// Token 列表（绝不返回明文 / 哈希）
+app.get('/api/tokens', requireAuth, (req, res) => {
+  res.json({ ok: true, tokens: listTokens(req.user.id) });
+});
+
+// 吊销
+app.delete('/api/tokens/:id', requireAuth, (req, res) => {
+  const ok = revokeToken(req.user.id, req.params.id);
+  if (!ok) return res.status(404).json({ ok: false, error: 'Token 不存在' });
+  res.json({ ok: true, revoked: req.params.id, tokens: listTokens(req.user.id) });
 });
 
 // ==================== 上传 / 发布新版本 ====================
@@ -1207,6 +1586,21 @@ app.post('/api/upload', requireAuth, (req, res) => {
         if (!project.userId) project.userId = req.user.id; // 老数据接管
 
         saveGame(project);
+        emitGameEvent(
+          'version',
+          project,
+          {
+            version: newVersion.version,
+            previousVersion:
+              project.versions.length > 1
+                ? project.versions[project.versions.length - 2].version
+                : null,
+            entry: newVersion.entry,
+            size: newVersion.size,
+            fileCount: newVersion.fileCount
+          },
+          req.user
+        );
         return res.json({
           ok: true,
           updated: true,
@@ -1288,6 +1682,19 @@ app.post('/api/upload', requireAuth, (req, res) => {
       }
 
       insertGame(project);
+      emitGameEvent(
+        'version',
+        project,
+        {
+          version: project.currentVersion,
+          previousVersion: null,
+          entry: project.entry,
+          size: project.size,
+          fileCount: project.fileCount,
+          created: true
+        },
+        req.user
+      );
       res.json({
         ok: true,
         updated: false,
@@ -1428,6 +1835,9 @@ app.post('/api/games/:id/star', requireAuth, (req, res) => {
   if (!project) return res.status(404).json({ ok: false, error: '项目不存在' });
 
   const result = toggleStar(req.user.id, project.id);
+  if (result.starred) {
+    emitGameEvent('star', project, { starCount: result.starCount }, req.user);
+  }
   res.json({ ok: true, starred: result.starred, starCount: result.starCount });
 });
 
@@ -1470,8 +1880,23 @@ app.post('/api/games/:id/comments', requireAuth, (req, res) => {
   };
 
   insertComment(comment);
+  const total = commentCount(project.id);
+  emitGameEvent(
+    'comment',
+    project,
+    {
+      comment: {
+        id: comment.id,
+        username: comment.username,
+        content: comment.content,
+        createdAt: comment.createdAt
+      },
+      total
+    },
+    req.user
+  );
 
-  res.json({ ok: true, comment, total: commentCount(project.id) });
+  res.json({ ok: true, comment, total });
 });
 
 app.delete('/api/comments/:id', requireAuth, (req, res) => {
@@ -1488,6 +1913,88 @@ app.delete('/api/comments/:id', requireAuth, (req, res) => {
     deleted: comment.id,
     total: commentCount(comment.gameId)
   });
+});
+
+// ==================== 开放平台：Webhook ====================
+function requireGameAuthor(req, res) {
+  const project = getGame(req.params.id);
+  if (!project) {
+    res.status(404).json({ ok: false, error: '项目不存在' });
+    return null;
+  }
+  if (project.userId && project.userId !== req.user.id) {
+    res.status(403).json({ ok: false, error: '只有项目作者可以配置 Webhook' });
+    return null;
+  }
+  return project;
+}
+
+app.get('/api/games/:id/webhooks', requireAuth, (req, res) => {
+  const project = requireGameAuthor(req, res);
+  if (!project) return;
+  res.json({
+    ok: true,
+    hooks: listWebhooks(project.id),
+    max: WEBHOOK_MAX_PER_GAME,
+    allowPrivate: WEBHOOK_ALLOW_PRIVATE
+  });
+});
+
+app.post('/api/games/:id/webhooks', requireAuth, (req, res) => {
+  const project = requireGameAuthor(req, res);
+  if (!project) return;
+
+  const checked = validateWebhookUrl(req.body.url);
+  if (checked.error) {
+    return res.status(400).json({ ok: false, error: checked.error });
+  }
+
+  let events = [];
+  if (Array.isArray(req.body.events)) {
+    events = req.body.events
+      .map((e) => String(e).trim())
+      .filter((e) => WEBHOOK_EVENTS.has(e));
+  } else if (typeof req.body.events === 'string' && req.body.events) {
+    events = req.body.events
+      .split(',')
+      .map((e) => e.trim())
+      .filter((e) => WEBHOOK_EVENTS.has(e));
+  }
+  if (!events.length) events = ['star', 'comment', 'version'];
+
+  try {
+    const hook = createWebhook(
+      req.user.id,
+      project.id,
+      checked.url,
+      Array.from(new Set(events)),
+      req.body.secret
+    );
+    res.json({ ok: true, hook, hooks: listWebhooks(project.id) });
+  } catch (e) {
+    res.status(e.status || 500).json({ ok: false, error: e.message });
+  }
+});
+
+app.delete('/api/webhooks/:id', requireAuth, (req, res) => {
+  const hook = stmtWebhookById.get(String(req.params.id));
+  if (!hook) return res.status(404).json({ ok: false, error: 'Webhook 不存在' });
+  if (hook.userId !== req.user.id) {
+    return res.status(403).json({ ok: false, error: '只能删除自己配置的 Webhook' });
+  }
+  deleteWebhook(req.user.id, hook.id);
+  res.json({ ok: true, hooks: listWebhooks(hook.gameId) });
+});
+
+// 手动触发一次测试推送（异步，不等结果）
+app.post('/api/webhooks/:id/test', requireAuth, (req, res) => {
+  const hook = stmtWebhookById.get(String(req.params.id));
+  if (!hook) return res.status(404).json({ ok: false, error: 'Webhook 不存在' });
+  if (hook.userId !== req.user.id) {
+    return res.status(403).json({ ok: false, error: '无权操作该 Webhook' });
+  }
+  sendTestWebhook(hook);
+  res.json({ ok: true, queued: true, message: '测试推送已排队，稍后刷新看最近状态' });
 });
 
 // 文件树（支持 ?v= 指定版本）
@@ -1915,6 +2422,12 @@ app.get('/my-games', (req, res) =>
 );
 app.get('/stars', (req, res) =>
   res.sendFile(path.join(ROOT, 'public', 'stars.html'))
+);
+app.get('/settings', (req, res) =>
+  res.sendFile(path.join(ROOT, 'public', 'settings.html'))
+);
+app.get('/api-docs', (req, res) =>
+  res.sendFile(path.join(ROOT, 'public', 'api-docs.html'))
 );
 
 // 用户主页 /u/<username>

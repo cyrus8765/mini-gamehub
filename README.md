@@ -1,9 +1,9 @@
 # Mini GameHub
 
-**当前版本：v2.4.0**  
-最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜与关注动态。
+**当前版本：v2.5.0**  
+最小可运行的 HTML5 项目托管平台：上传单个 `.html`，或者把整个前端项目压成 `.zip` 上传，就能像 GitHub 一样浏览文件树、看 README、读源码、在线运行，并支持搜索、标签筛选、排行榜、关注动态，以及 PAT + Webhook 的开放平台能力。
 
-- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3
+- 技术栈：Node.js + Express + multer + adm-zip + marked + bcryptjs + jsonwebtoken + better-sqlite3 + axios（Webhook 投递）
 - 前端：原生 HTML + JS（无框架、无构建），代码高亮 highlight.js、在线编辑器 CodeMirror 5（CDN 优先，自动回退本地副本）
 - 存储：元数据全部落在 **SQLite（`database.db`，better-sqlite3）**，项目文件仍在 `uploads/`
 - 端口：3000
@@ -47,6 +47,9 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 用户主页 `/u/:username`：首字母头像、作品数 / Star 数 / 粉丝 / 关注、Ta 的作品与 Ta Star 过的项目，可一键关注（不能关注自己）
 - 关注动态：首页「关注动态」Tab 走 `/api/feed`，按更新时间倒序显示你关注的作者的作品；卡片和仓库页的作者名都能点进主页
 - 评论：登录后可发表（≤500 字），列表显示首字母头像、用户名、时间、内容，只能删自己的
+- 开放平台：`/settings` 生成 Personal Access Token（PAT），`Authorization: token <PAT>` 即可在 curl / CI / 脚本里以你的身份上传代码；服务端只存 SHA-256 哈希，明文仅展示一次
+- Webhook：仓库页「Webhook」卡片可为项目配置回调地址，收到 Star、新评论、发布新版本时异步 POST JSON（HMAC-SHA256 签名），不阻塞主请求
+- API 文档：`/api-docs` 列出全部接口、鉴权方式、curl 上传示例与 Webhook 验签方法
 
 ## 页面路由
 
@@ -57,6 +60,8 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | `/my-games` | 我的项目 |
 | `/stars` | 我的收藏（Star 过的项目） |
 | `/u/:username` | 用户主页：资料 + 作品 + Star 过的项目 + 关注按钮 |
+| `/settings` | 设置：账号信息 + 开发者设置（PAT 生成 / 列表 / 吊销） |
+| `/api-docs` | 开放 API 文档 |
 | `/g/:id` | 仓库主页（README + 文件树），`?v=2` 查看历史版本 |
 | `/g/:id/blob/*?v=2` | 代码查看页（可带版本号） |
 | `/play/:id` | 单文件项目：直接返回 html |
@@ -94,6 +99,13 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 | GET | `/api/users/:username` | 用户资料：`user`、`stats`（games/stars/followers/following）、`isSelf`、`isFollowing`、`games`、`starredGames` |
 | POST | `/api/users/:username/follow` | 关注 / 取关切换（需登录，不能关注自己），返回 `following`、`followerCount`、`followingCount` |
 | GET | `/api/feed?limit=30` | 关注动态：我关注的作者的作品，按 `updatedAt` 倒序（需登录，limit 上限 100） |
+| POST | `/api/tokens` | 生成 PAT，body：`name`；响应含明文 `token`（仅此一次）与 `tokenInfo` |
+| GET | `/api/tokens` | 我的 Token 列表（只返回 id / name / prefix / 时间，绝不含明文或哈希） |
+| DELETE | `/api/tokens/:id` | 吊销 Token（需登录 + 本人） |
+| GET | `/api/games/:id/webhooks` | 该项目的 Webhook 列表（仅作者） |
+| POST | `/api/games/:id/webhooks` | 新增，body：`url`、`events[]`（star/comment/version）、`secret?`（仅作者，每项目上限 5 个） |
+| DELETE | `/api/webhooks/:id` | 删除 Webhook（仅本人） |
+| POST | `/api/webhooks/:id/test` | 发一条 `ping` 测试推送（异步，响应只表示已入队） |
 
 ## 安全措施
 
@@ -108,6 +120,11 @@ node migrate.js --replace  # 先清空 5 张表再全量导入（首次迁移用
 - 在线编辑单文件上限 2MB，请求体超限返回 413 JSON（不吐 HTML 错误页）
 - `/play/*` 响应头带严格 CSP（`default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:` + 各资源指令）、`X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`
 - 站内预览 iframe 强制 `sandbox`，`referrerpolicy="no-referrer"`；生产环境建议配独立播放域名（见下文 Nginx 片段），彻底切断与主站的同源关系
+- PAT 只存 `SHA-256(raw)`（64 位十六进制），列表接口永远不返回明文与哈希；令牌带 `ghub_pat_` 前缀，先前缀过滤再比哈希
+- PAT 不能签发新 PAT（403），避免令牌被窃后自我续命；吊销立即生效（下一个请求就 401）
+- `lastUsedAt` 最多每 60 秒写一次，避免每个鉴权请求都产生写事务
+- Webhook 地址默认禁止内网 / 本机 / 云元数据地址（127、10、192.168、172.16-31、169.254、::1、`.internal`），挡常见 SSRF；`maxRedirects: 0` 防 302 跳内网
+- Webhook 投递全部异步（内存队列，最多 3 并发、5 秒超时），失败只记录状态不影响接口响应
 - 搜索的动态 SQL 只拼 WHERE 片段，所有值都是 `?` 占位符；`ORDER BY` 用白名单映射（`latest`/`stars`/`plays`），无法注入；`LIKE` 的 `%`、`_`、`\\` 会被转义并配 `ESCAPE` 子句
 - 搜索关键词与标签长度在接口层截断（60 / 24 字符），列表最多返回 200 条
 
@@ -248,6 +265,80 @@ PLAY_ORIGIN=https://play.example.com MAIN_ORIGIN=https://gamehub.example.com npm
 - 编辑器整块占满，工具栏换行，编辑区 `.CodeMirror` 固定 320px、textarea 最小 300px，按钮两列排布
 - 顶栏不再吸顶、探索区卡片收窄、搜索与排序下拉竖排、用户主页头部堆叠
 
+## 开放平台
+
+### 1. Personal Access Token（PAT）
+
+```bash
+# 生成（需要网页登录态，PAT 本身不能签发 PAT）
+curl -X POST http://localhost:3000/api/tokens \
+  -H "Authorization: Bearer <JWT>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"本地 CI"}'
+# → { "ok": true, "token": "ghub_pat_xxx…", "notice": "只显示这一次…" }
+
+# 用 PAT 调接口 / 发版
+curl -H "Authorization: token $GAMEHUB_TOKEN" http://localhost:3000/api/auth/me
+curl -X POST http://localhost:3000/api/upload \
+  -H "Authorization: token $GAMEHUB_TOKEN" \
+  -F "gameId=<项目ID>" -F "game=@./dist.zip"
+```
+
+令牌表结构：
+
+| 字段 | 说明 |
+| --- | --- |
+| `id` | `tk_` + 16 位十六进制 |
+| `userId` | 外键 → `users(id)`，级联删除 |
+| `name` | 用途备注（≤40 字） |
+| `tokenHash` | `SHA-256(raw)`，唯一索引；**不存明文** |
+| `prefix` | 前 15 位，仅用于列表里辨识 |
+| `createdAt` / `lastUsedAt` | ISO 时间，后者按 60 秒节流更新 |
+
+> 为什么不用 bcrypt：PAT 是 32 字节随机串（不是人选的弱密码），SHA-256 足够且能在每个请求上零成本校验；用户密码仍然走 bcrypt 10 轮。
+
+### 2. Webhook
+
+仓库页「Webhook · 仓库设置」卡片（仅作者可见）可添加回调，事件：`star` / `comment` / `version`。
+
+表结构 `webhooks`：`id`、`userId`（作者）、`gameId`（→ games，级联删除）、`url`、`secret`、`events`（逗号串）、`active`、`lastStatus`、`lastAt`、`createdAt`。
+
+请求头：
+
+```
+X-GameHub-Event: star | comment | version | ping
+X-GameHub-Delivery: dlv_xxxxxxxxxxxxxxxx
+X-GameHub-Signature-256: sha256=<hex>      # 配了 secret 才有
+```
+
+请求体：
+
+```json
+{
+  "event": "comment",
+  "deliveryId": "dlv_9f3c1a2b7d4e5f60",
+  "sentAt": "2026-12-11T08:00:00.000Z",
+  "repo": { "id": "…", "name": "我的小游戏", "url": "/g/…", "currentVersion": 3 },
+  "actor": { "id": "u_…", "username": "alice" },
+  "data": { "comment": { "id": "c_…", "username": "alice", "content": "…" }, "total": 7 }
+}
+```
+
+验签：`sha256=` + `HMAC-SHA256(secret, 原始请求体)` 的小写十六进制。
+
+投递策略：内存队列 + `setImmediate`，最多 3 并发、5 秒超时、不跟随重定向、失败不重试（`lastStatus` 记录 `HTTP 200` 或 `ERR ETIMEDOUT` 之类）。事件在写库成功之后触发，接口响应不等投递结果。
+
+本地联调（回调指向 `localhost`）需要放开内网限制：
+
+```bash
+WEBHOOK_ALLOW_PRIVATE=1 npm start
+```
+
+其他相关环境变量：
+
+- `PUBLIC_BASE_URL`：填了之后 Webhook 里的 `repo.url` 会变成绝对地址（默认是相对路径 `/g/<id>`）
+- `DB_FILE`：仅 `migrate.js` 使用
+
 ## 已知取舍
 
 - SQLite 单文件、WAL 模式，单机几千并发读没问题；写是串行的但 `better-sqlite3` 是同步 API，单进程内不会互相覆盖
@@ -259,6 +350,7 @@ PLAY_ORIGIN=https://play.example.com MAIN_ORIGIN=https://gamehub.example.com npm
 
 ## 版本历史
 
+- **v2.5.0**：开放平台——新增 `user_tokens`（PAT 只存 SHA-256 哈希、明文仅展示一次、60 秒节流更新 `lastUsedAt`）与 `webhooks` 表；鉴权中间件同时支持 `Authorization: Bearer <JWT>` 与 `Authorization: token <PAT>`，PAT 可直接走 `/api/upload` 发版；Star / 评论 / 发版事件触发异步 Webhook（内存队列 3 并发、5 秒超时、`X-GameHub-Signature-256` HMAC 签名、内网地址与重定向防护）；新增 `/settings` 开发者设置页、仓库页 Webhook 卡片与 `/api-docs` 文档页
 - **v2.4.0**：安全与 PWA——`/play/*` 全量 CSP + 安全响应头，仓库页新增「站内试玩」沙箱 iframe（sandbox + no-referrer），支持 `PLAY_ORIGIN` 独立播放域名（附 Nginx 配置）；新增 `manifest.json`、`service-worker.js`（外壳预缓存 + 离线首页 + 安装提示），服务端按正确 MIME 托管；移动端 <768px 文件树/编辑器改为上下排列
 - **v2.3.0**：Explore 探索——`/api/games` 支持 `keyword` / `tag` / `sort`（名称与简介 LIKE 匹配、标签精确匹配、按 Star 或游玩数排序，动态 SQL 全参数绑定）；新增 `/api/trending`（7 天 Star 增长榜）与 `/api/tags`（标签云）；首页加搜索框（500ms 防抖）、标签云、排序菜单与 Trending 横向卡片
 - **v2.2.0**：用户主页与关注体系——新增 `follows` 表、`/api/users/:username`（作品 / Star / 粉丝 / 关注四类计数，JOIN 查询）、`/api/users/:username/follow` 关注切换、`/api/feed` 关注动态；新增 `/u/:username` 页面，首页加「关注动态」Tab，卡片与仓库页作者名可点进主页

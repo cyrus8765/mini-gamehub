@@ -1,6 +1,6 @@
 {
   "name": "mini-gamehub",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "private": true,
   "description": "HTML5 项目托管平台：ZIP 多文件、版本管理、Star/评论/关注、搜索排行榜、在线编辑，SQLite 存储，支持 PWA 与沙箱预览",
   "main": "server.js",
@@ -10,6 +10,7 @@
   "dependencies": {
     "@highlightjs/cdn-assets": "^11.12.0",
     "adm-zip": "^0.6.1",
+    "axios": "^1.22.0",
     "bcryptjs": "^3.0.3",
     "better-sqlite3": "^13.2.0",
     "codemirror": "^5.65.16",
